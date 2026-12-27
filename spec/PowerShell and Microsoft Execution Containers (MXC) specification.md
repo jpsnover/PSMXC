@@ -133,7 +133,7 @@ A new module, `Microsoft.PowerShell.Mxc`, exposes policies as `[MxcPolicy]` obje
 
 ### Shortcuts that use what PowerShell already knows
 
-- `-ForPowerShell` grants read-only access to `$PSHOME` and adds `SYSTEMROOT` and `LOCALAPPDATA` to the environment block, which process containers require.
+- `-ForPowerShell` grants read-only access to a resolved **unpackaged** PowerShell install and adds `SYSTEMROOT` and `LOCALAPPDATA` to the environment block, which process containers require. It does not blindly grant `$PSHOME`: MXC refuses to contain a packaged (MSIX/Store) `pwsh`, so on a Store-build host it resolves a usable unpackaged `pwsh` instead, and errors when there is none.
 - `-ForModule <name>` adds read-only access to the module base and to each module in `RequiredModules`, read from the manifest without importing it.
 - Every path parameter rejects a volume root with a warning, because a root grant does not cascade in a process container.
 
@@ -174,9 +174,11 @@ $policy | Register-MxcPolicy
     },
     "ingress": { "default": "deny", "hostLoopback": "deny" }
   },
-  "ui": { "disable": true, "clipboard": "none", "injection": false }
+  "ui": { "disable": false, "clipboard": "none", "injection": false }
 }
 ```
+
+A container that runs `pwsh` keeps `ui.disable: false`: `pwsh` 7.x needs the UI object namespace and fails to start (STATUS_DLL_INIT_FAILED) under `ui.disable: true`. Blocking clipboard and input injection still holds, and file and network denials are unaffected. `-ForPowerShell` sets this for you.
 
 ### Example: learn a policy
 
@@ -186,7 +188,7 @@ $denials | Group-Object ResourceType, AccessType | Format-Table Count, Name
 $policy  = $denials | Where-Object Resource -like 'C:\src\*' | Update-MxcPolicy $policy -Confirm
 ```
 
-Learning mode blocks and records, so the loop is safe with untrusted code. `Invoke-MxcLearning -Permissive` maps to MXC’s allow-and-record mode and requires `-Force`, because it turns containment off.
+Learning mode blocks and records, so the loop is safe with untrusted code. `Invoke-MxcLearning -Permissive` maps to MXC’s allow-and-record mode and requires `-Force`, because it turns containment off. Current backends (MXC 1.3.0) record file denials only, and only the Windows process container records at all: a blocked network connection is enforced but not captured, so learning cannot discover network rules — add those by hand.
 
 ## Launch cmdlets
 
@@ -374,7 +376,8 @@ MXC publishes no startup figures, so these are targets to measure against, not c
 
 | Operation | Target |
 | --- | --- |
-| Import on cache hit, lazy start | Within 20% of importing a script module with the same number of functions |
+| Import on cache hit, lazy start | A few ms over importing a script module with the same number of functions, dominated by content hashing. The 1.2× ratio is not reachable for small modules: the non-security work alone (starting the cmdlet, finding the module, the session) exceeds the 20% budget |
+| First import in a fresh process | On the order of 120 ms, dominated by one-time JIT and, on Windows, a one-per-process enforcement probe. This, not the warm re-import above, is what a user waits for |
 | First call, warm pool | Container-side module import time plus one round trip |
 | First call, cold | Measured and reported per backend by `Measure-MxcStartup` |
 | Steady-state call, small payload | Under 5 ms of overhead per call on a process container |
@@ -592,7 +595,7 @@ Get-Widget | Update-Widget -Size 10 -OutVariable changed | Export-Widget
 # See what the engine decided
 Trace-MxcFusion { Get-Widget | Where-Object Size -gt 5 | Set-Widget -Color Red }
 # Stage  Command       Session     Decision
-# 1      Get-Widget    BuildTools  Fused (run 1)
+# 1      Get-Widget    BuildTools  Not fused: run of 1
 # 2      Where-Object  -           Not fused: $PSMxcFusionPreference is 'Proxies'
 # 3      Set-Widget    BuildTools  Not fused: run of 1
 ```
@@ -754,7 +757,7 @@ Get-Widget | Update-Widget -Size 10 | Tee-Object -Variable seen | Set-Widget -Co
 # Allow pure filters to fuse as well
 $PSMxcFusionPreference = 'ProxiesAndPureFilters'
 $min = 5
-Get-Widget | Where-Object { $_.Size -gt $min } | Set-Widget -Color Red   # one run; $min sent by value
+Get-Widget | Where-Object { $_.Size -gt $min } | Set-Widget -Color Red   # one run, but only if the module was imported with -EndpointLanguageMode ConstrainedLanguage or higher; the default NoLanguage refuses the filter script block. $min sent by value
 ```
 
 ### 4. Contain everything a build script launches
@@ -765,8 +768,8 @@ git fetch            # allowed: the policy opens 140.82.112.0/20 on 443
 npm install          # fails: registry address is not granted
 # npm: MXC BuildTools denied network tcp://104.16.0.35:443
 
-Start-Job -MxcPolicy BuildTools { dotnet test C:\src\repo } | Receive-Job -Wait -MxcDenialVariable d
-$d | Group-Object ResourceType
+Start-Job -MxcPolicy BuildTools -MxcDenialVariable d { dotnet test C:\src\repo } | Receive-Job -Wait
+$d | Group-Object ResourceType   # -MxcDenialVariable belongs on the launching Start-Job, filled by the time the job ends (Windows records denials)
 ```
 
 ### 5. A module that declares its own containment
@@ -808,8 +811,8 @@ Placed in the machine `powershell.config.json`, this makes every unsigned module
 
 ## Phasing
 
-1. **Phase 0: a module, no engine change (PowerShell 7.4 or later).** `Microsoft.PowerShell.Mxc` ships the policy cmdlets, `MxcConnectionInfo` transport, `New-PSSession`-style contained sessions, `Import-MxcModule` (the cmdlet form of `Import-Module -MxcPolicy`, including `-LanguageMode`), the proxy cache, lazy state sync, `Invoke-MxcPipeline`, and token-passing fusion. Exit test: the six examples run with `Import-MxcModule` substituted.
-2. **Phase 1: engine integration.** `-MxcPolicy` on `Import-Module`, `Start-Process`, `Start-Job`, `Invoke-Command`, `New-PSSession` and `pwsh`; `$PSNativeCommandMxcPolicy`; the manifest key and `ModuleContainment` machine policy; fusion in the pipeline compiler; a version counter on the `Env:` provider.
+1. **Phase 0: a module, no engine change (PowerShell 7.4 or later).** `Microsoft.PowerShell.Mxc` ships the policy cmdlets, `MxcConnectionInfo` transport, `New-PSSession`-style contained sessions, `Import-MxcModule` (the cmdlet form of `Import-Module -MxcPolicy`, including `-LanguageMode`), the proxy cache, lazy state sync, `Invoke-MxcPipeline`, and token-passing fusion. Exit test: the six examples run, substituting the phase-0 cmdlets (`Import-MxcModule`, `Invoke-MxcNative`, `Start-MxcJob`, `Invoke-MxcPipeline`) for the engine forms. As delivered, the built-in forms (phase 1 below) ship as proxy cmdlets in the same module, so the examples that use `$PSNativeCommandMxcPolicy` or a plain `Import-Module` run too.
+2. **Phase 1: `-MxcPolicy` on the built-in commands.** `-MxcPolicy` on `Import-Module`, `Start-Process`, `Start-Job`, `Invoke-Command`, `New-PSSession`, `Enter-PSSession` and `pwsh`; `$PSNativeCommandMxcPolicy`; the manifest key and `ModuleContainment` machine policy. **As delivered this is done with compiled proxy cmdlets, with no PowerShell engine change** (a design decision — strong default, not hard admin enforcement; see design.md D51/D53). The two parts that genuinely need the engine — fusion in the pipeline compiler and a version counter on the `Env:` provider — are therefore **not built**, and would require an engine fork.
 3. **Phase 2: performance and fidelity.** Warm pool, batching and binary encoding, object affinity, `ProxiesAndPureFilters` fusion, measured against the targets in this spec.
 4. **Phase 3: with MXC.** Adopt the items in the requests table as MXC delivers them: brokered IPC, incremental grants, policy composition and signing, Intune-managed policy.
 
