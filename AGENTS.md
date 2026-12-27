@@ -40,9 +40,9 @@ Everything must work on Windows, Linux and macOS. The human develops on Windows 
 - Never run two full suites at once, and don't raise the runner's throttle: other agents share this machine.
 - The host `pwsh` here is an MSIX package, which MXC refuses to contain. Tests run in an unpackaged
   `pwsh` 7.7.1 with `$env:MXC_TEST_MODULE` (staged manifest) and `$env:MXC_EXEC_PATH` (this OS's MXC executor) set.
-- Smart App Control is on and sometimes blocks our unsigned DLLs on Windows ("An Application Control policy has blocked
-  this file", 0x800711C7). Never change that setting or work around a block, for example by rebuilding
-  until a file gets through or loading a DLL from bytes. Carry on with other work and Linux tests, and record the Windows run on your ticket as blocked, not passed.
+- The human turned Smart App Control off, so Windows should no longer block our unsigned DLLs. If one is blocked again ("An
+  Application Control policy has blocked this file", 0x800711C7), ping PSMCX and record the run as blocked, not passed. Never
+  change that setting or work around a block, for example by rebuilding until a file gets through.
 
 ## Rules
 

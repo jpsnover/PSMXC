@@ -291,6 +291,13 @@ Found by Policy while building t/8:
     higher. The example leaves that out, and the default, `NoLanguage`, takes no script.
   - Example 4: `-MxcDenialVariable` is a parameter of `Start-MxcJob`, not of `Receive-Job`. A service on the host's loopback is
     reachable only with `ingress.hostLoopback`.
+- **D50 Execution policy (Windows).** A contained server starts with the execution policy in effect on the host, as
+  `Get-ExecutionPolicy` gives it, in the variable `PSExecutionPolicyPreference`, whatever the policy's environment filter
+  says. Otherwise a policy from a place the container can't read, such as the user's own `powershell.config.json`, would be
+  lost. Group Policy still comes first (untested). A running session follows a change to the host's process scope; a change
+  to another scope counts from the next session, and a warm container with another policy is not used. A container can never
+  change the host's policy, even when `environmentBackflow` names the variable. A `pwsh` started with `Start-MxcProcess` or
+  `Invoke-MxcNative` is an ordinary program and finds its own policy.
 - **D27 No ReadyToRun builds in phase 0.** They would make the assemblies platform-specific. Revisit with measurements
   when packaging.
 
