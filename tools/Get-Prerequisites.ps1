@@ -1,7 +1,7 @@
 #requires -Version 7.4
 <# Downloads the pinned MXC executor, unpackaged PowerShell and Pester for this OS (idempotent, integrity-checked). #>
 [CmdletBinding()]
-param([string] $ToolsPath = (Join-Path (Split-Path $PSScriptRoot) '.tools'), [switch] $IncludeMinimumPwsh)
+param([string] $ToolsPath = (Join-Path (Split-Path $PSScriptRoot) '.tools'))
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLower()
 $os, $exe, $mxcName, $ext = if ($IsWindows) { 'win', '.exe', 'wxc-exec.exe', 'zip' } elseif ($IsMacOS) { 'osx', '', 'mxc-exec-mac', 'tar.gz' } else { 'linux', '', 'lxc-exec', 'tar.gz' }
@@ -43,10 +43,5 @@ if (-not (Test-Path "$modules/Pester/5.7.1")) {
     Save-PSResource Pester -Version 5.7.1 -Repository PSGallery -Path $modules -TrustRepository
 }
 Install-Pwsh 7.7.1
-if ($IncludeMinimumPwsh) {
-    $latest74 = (Invoke-RestMethod 'https://api.github.com/repos/PowerShell/PowerShell/releases?per_page=100').tag_name |
-        Where-Object { $_ -match '^v7\.4\.\d+$' } | Sort-Object { [version]$_.Substring(1) } | Select-Object -Last 1
-    if (-not $latest74) { throw 'No 7.4 release found' }
-    Install-Pwsh $latest74.Substring(1)
-}
-[pscustomobject]@{ MxcExec = $mxcExe; Pwsh = [IO.Path]::Combine($ToolsPath, 'pwsh-7.7.1', "pwsh$exe"); Pester = "$modules/Pester/5.7.1/Pester.psd1" }
+Install-Pwsh 7.4.22   # the oldest version the module supports
+[pscustomobject]@{ MxcExec = $mxcExe; Pwsh = [IO.Path]::Combine($ToolsPath, 'pwsh-7.7.1', "pwsh$exe"); MinimumPwsh = [IO.Path]::Combine($ToolsPath, 'pwsh-7.4.22', "pwsh$exe"); Pester = "$modules/Pester/5.7.1/Pester.psd1" }

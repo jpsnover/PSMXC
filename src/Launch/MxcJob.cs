@@ -122,6 +122,7 @@ public sealed class MxcJob : Job
     {
         var clean = new InformationRecord(CleanData(record.MessageData), Text(record.Source)) { TimeGenerated = record.TimeGenerated };
         clean.Tags.AddRange(record.Tags);
+        ContainedRecord.RemoveHostClaims(clean);
         return clean;
     }
 

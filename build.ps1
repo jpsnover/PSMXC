@@ -94,7 +94,7 @@ if ($Test) {
         if (-not ($testFiles | Where-Object { ($_.Name -like '*.Perf.Tests.ps1') -eq $perf })) { continue }
         $Platform | ForEach-Object -ThrottleLimit ($perf ? 1 : 2) -Parallel {
             $t = $using:tools; $psd1 = ($using:manifest).Path; $scripts = "$using:PSScriptRoot/tools"
-            $a = if ($_ -eq $using:native) { "$scripts/Invoke-Tests.ps1", '-ModulePath', $psd1, '-MxcExec', $t.MxcExec, '-Pester', $t.Pester }
+            $a = if ($_ -eq $using:native) { "$scripts/Invoke-Tests.ps1", '-ModulePath', $psd1, '-MxcExec', $t.MxcExec, '-Pester', $t.Pester, '-MinimumPwsh', $t.MinimumPwsh }
                  else { "$scripts/Test-Linux.ps1", '-Stage', (Split-Path $psd1) }
             $a += '-Path', ($using:fullTestPath -join ';')
             if ($using:perf) { $a += '-Perf' }

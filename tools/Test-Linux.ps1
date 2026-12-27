@@ -21,7 +21,7 @@ cd "$run/repo"; pwsh=/home/tester/tools/pwsh-7.7.1/pwsh
 export POWERSHELL_TELEMETRY_OPTOUT=1 RUN="$run" TESTS="$tests" PERF="$perf"
 $pwsh -NoProfile -Command '
   $t = ./tools/Get-Prerequisites.ps1 -ToolsPath /home/tester/tools
-  ./tools/Invoke-Tests.ps1 -ModulePath "$env:RUN/module/Microsoft.PowerShell.Mxc/Microsoft.PowerShell.Mxc.psd1" -MxcExec $t.MxcExec -Pester $t.Pester -Path $env:TESTS -Perf:($env:PERF -eq "perf")
+  ./tools/Invoke-Tests.ps1 -ModulePath "$env:RUN/module/Microsoft.PowerShell.Mxc/Microsoft.PowerShell.Mxc.psd1" -MxcExec $t.MxcExec -Pester $t.Pester -MinimumPwsh $t.MinimumPwsh -Path $env:TESTS -Perf:($env:PERF -eq "perf")
   exit $LASTEXITCODE'
 '@ -replace "`r"
 # The script goes through a file: quoting it on a wsl.exe command line is fragile.

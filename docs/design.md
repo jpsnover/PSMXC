@@ -80,7 +80,7 @@ Found by Policy while building t/8:
   lists under phase 2. We build both, and object affinity, in phase 0. Pure-filter fusion through token passing is
   attempted only when neighbours resolve with certainty; `Invoke-MxcPipeline` covers the rest.
 - **D8 Engine-only examples.** Example 4 uses `Invoke-MxcNative` and `Start-MxcJob`. Example 6 (machine policy) is
-  honoured by `Import-MxcModule`; plain `Import-Module` and auto-loading can only be caught in phase 1.
+  honoured by `Import-MxcModule`; plain `Import-Module` and auto-loading follow with D51.
 - **D9 Sidecar safety.** `Import-MxcModule` refuses a permissive policy. Permissive exists only on
   `MxcLaunchRequest`, set by `Invoke-MxcLearning -Permissive -Force`.
 - **D10 Language modes.** `pwsh -s` offers no hook for the initial session state. The bootstrap opens the module's
@@ -300,6 +300,39 @@ Found by Policy while building t/8:
   to another scope counts from the next session, and a warm container with another policy is not used. A container can never
   change the host's policy, even when `environmentBackflow` names the variable. A `pwsh` started with `Start-MxcProcess` or
   `Invoke-MxcNative` is an ordinary program and finds its own policy.
+- **D51 Built-in commands get `-MxcPolicy` through proxy cmdlets** (the human's decision; the engine is not changed). The module
+  exports compiled cmdlets with the built-in names. A compiled cmdlet has no scope of its own, so an import or a script
+  still runs in the caller's scope; a proxy function would import into our module. Tried on 7.4.22 and 7.7.1 on Windows and
+  on 7.7.1 on Linux: an imported module's `Import-Module` cmdlet wins over the built-in one, and what it imports is
+  visible to the caller.
+  - Without `-MxcPolicy` a proxy must behave exactly like the original, which it calls by its full name
+    (`Microsoft.PowerShell.Core\Import-Module`). With it, it calls the matching `*-Mxc*` cmdlet, and a parameter that
+    cannot be honoured is an error, never ignored.
+  - `New-PSSession -MxcPolicy` returns a real `PSSession` over a plain contained runspace (D11). `-MxcSession` still takes a
+    session from `New-MxcSession` only.
+  - Native commands: `PostCommandLookupAction` replaces a program that is found by name or path while
+    `$PSNativeCommandMxcPolicy` is set. It misses a call through a `CommandInfo` (`& (Get-Command git)`), .NET's
+    `Process.Start` and, because of scoping, a variable set locally by a caller outside the module that runs the program.
+  - Auto-loading does not go through the `Import-Module` proxy; `PreCommandLookupAction` sees the name before the engine loads
+    anything. Both hooks hold one handler, so ours calls the one that was there and puts it back on removal.
+  - `pwsh -MxcPolicy` works where our module is loaded, because a command named `pwsh` wins over the program. The shell starts
+    contained on the same console (`InheritConsole`); on Linux it had a real terminal, on Windows this is not tried yet.
+    `pwsh.exe` itself does not know the switch, so another program starts it with `pwsh -NoProfile -Command "..."`.
+  - None of this is a barrier against the user's own script, which can always call the original by its full name. So
+    `ModuleContainment` on plain `Import-Module` is a safe default, not enforcement; only the engine could enforce it.
+  - Still engine-only, so not built: fusion in the pipeline compiler and a version counter on the `Env:` provider.
+- **D52 In-box modules are exempt from containment rules** (t/81, under the D51 decision). A rule in
+  `$PSModuleMxcPolicy` or a machine `ModuleContainment`, and auto-loading, never matches a module whose resolved base
+  path is under the resolved `$PSHOME` (the OS case rule; a link or case trick can't smuggle another module in, because
+  `$PSHOME` is already a trusted, must-not-be-writable folder, D34). Reason: these ship with the engine and the host
+  already loads them in-process as itself, and D18 refuses their command names, so a rule could only *refuse* them,
+  never contain them. Strictness would make a catch-all rule break the shell (`ConvertTo-Json`, `Get-ChildItem`), and
+  off Windows D35 makes `Signed: false` match them all, while buying no containment at all. This declines to apply an
+  administrator's literal rule, but only ever by not refusing a module that cannot be contained anyway; it never lets
+  untrusted code run uncontained, so fail-closed holds. The spec intends it (`$PSModuleMxcPolicy`: "unsigned modules
+  from outside `$PSHOME`"; example 6 exempts Program Files); we make it the default rather than require every rule to
+  remember it. An explicit `-MxcPolicy` that the user types on `Import-Module` for a `$PSHOME` module is **not**
+  exempted: it still errors through D18 with a clear message, because that is the user's own request, not a blanket rule.
 - **D27 No ReadyToRun builds in phase 0.** They would make the assemblies platform-specific. Revisit with measurements
   when packaging.
 

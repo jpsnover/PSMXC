@@ -112,6 +112,9 @@ public abstract class MxcRemotingCmdlet : MxcDenialVariableCmdlet
     private protected const string PipedInvokeCommandScript =
         "param($__mxcParameters) $input | Microsoft.PowerShell.Core\\Invoke-Command @__mxcParameters";
 
+    /// <summary>What checks the information records of an Invoke-Command whose stream 6 is piped into it.</summary>
+    private protected static readonly CmdletInfo RecordCheck = new("Out-MxcContainedRecord", typeof(OutMxcContainedRecordCommand));
+
     private readonly CancellationTokenSource _cancel = new();
 
     private protected void ReportCaptureFailure(MxcContainedRunspace contained)

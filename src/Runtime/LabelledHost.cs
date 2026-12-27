@@ -220,8 +220,8 @@ internal sealed class LabelledHost : PSHost, IHostSupportsInteractiveSession
 
         public override void WriteInformation(InformationRecord record)
         {
-            var clean = new InformationRecord(MxcTerminalText.Data(record.MessageData), MxcTerminalText.Output(record.Source)) { TimeGenerated = record.TimeGenerated };
-            clean.Tags.AddRange(record.Tags);
+            var clean = HostCalls.Contained(MxcTerminalText.Data(record.MessageData), record.Source, record.Tags);
+            clean.TimeGenerated = record.TimeGenerated;
             Show(null, true, () => _ui.WriteInformation(clean));
         }
     }

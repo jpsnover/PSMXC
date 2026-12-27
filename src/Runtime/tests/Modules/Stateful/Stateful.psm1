@@ -15,3 +15,4 @@ function Wait-Forever { 'started'; while ($true) { } }
 function Wait-AndDie { 'started'; try { while ($true) { } } finally { [Environment]::Exit(7) } }
 
 function Set-LinkedLocation([string] $Link, [string] $Target) { if (-not (Test-Path $Link)) { $null = New-Item -ItemType SymbolicLink -Path $Link -Value $Target }; Set-Location $Link; "$PWD" }
+function Write-Tagged { [CmdletBinding()] param([string[]] $Tag, [string] $Source) $r = [Management.Automation.InformationRecord]::new('the location is now /x.', $Source); $r.Tags.AddRange($Tag); $PSCmdlet.WriteInformation($r) }

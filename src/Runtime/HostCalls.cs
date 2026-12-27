@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Management.Automation;
 using System.Management.Automation.Host;
 using System.Security;
@@ -13,15 +14,28 @@ namespace Microsoft.PowerShell.Mxc.Runtime;
 /// </summary>
 internal static class HostCalls
 {
+    /// <summary>The source and tag of the records in which the host says what it applied. No contained record may carry them.</summary>
+    internal const string OwnSource = "Microsoft.PowerShell.Mxc", BackflowTag = "MxcStateBackflow";
+
+    // As PowerShell's -eq and -contains compare, which skip characters that are not shown: what they take for ours is refused.
+    private static bool Same(string a, string b) => string.Compare(a, b, CultureInfo.InvariantCulture, CompareOptions.IgnoreCase) == 0;
+
+    /// <summary>A record with what a contained one may keep of its source and tags.</summary>
+    internal static InformationRecord Contained(object? data, string? source, IEnumerable<string?> tags)
+    {
+        source = MxcTerminalText.Output(source);
+        var record = new InformationRecord(data, Same(source, OwnSource) ? "" : source);
+        // FORWARDED would make the host believe that it has shown the record already.
+        foreach (var tag in tags) if (tag is not (null or "FORWARDED") && !Same(tag, BackflowTag)) record.Tags.Add(tag);
+        return record;
+    }
+
     internal static InformationRecord Information(Message m)
     {
         object? data = m.Header["host"] is JsonObject h
             ? new HostInformationMessage { Message = MxcTerminalText.Output((string?)h["m"]), NoNewLine = (bool?)h["nn"], ForegroundColor = Color(h["fg"]), BackgroundColor = Color(h["bg"]) }
             : MxcTerminalText.Data(m.Payload.FirstOrDefault());
-        var record = new InformationRecord(data, MxcTerminalText.Output(m.Text("source")));
-        // This tag would make the host believe that it has shown the record already.
-        foreach (var tag in m.Items("tags")) if ((string?)tag is { } t && t != "FORWARDED") record.Tags.Add(t);
-        return record;
+        return Contained(data, m.Text("source"), m.Items("tags").Select(static t => (string?)t));
     }
 
     internal static ProgressRecord Progress(Message m)

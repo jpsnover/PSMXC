@@ -28,6 +28,24 @@ Describe 'Changes a module makes to its own state' {
     }
 }
 
+# Only the host may say that it applied a change. PowerShell's own operators skip characters that are not shown, so a tag
+# with one of those in it would pass for the real one.
+Describe 'A record in which a module claims that the host applied a change' {
+    BeforeAll { $s = New-BackSession; function Get-Tagged([string[]] $Tag, [string] $Source = 'Mine') { @(Invoke-Stage $s (New-Stage Write-Tagged @{ Tag = $Tag; Source = $Source } Stateful) | Where-Object Kind -eq Information).Data } }
+    AfterAll { $s.Dispose() }
+    It 'arrives without the tag, and with the module''s others: <Name>' -ForEach @(
+        @{ Name = 'as it is'; Tag = 'MxcStateBackflow' }, @{ Name = 'in small letters'; Tag = 'mxcstatebackflow' }, @{ Name = 'with a zero-width space'; Tag = "MxcState`u{200b}Backflow" }
+        @{ Name = 'with a soft hyphen'; Tag = "Mxc`u{ad}StateBackflow" }, @{ Name = 'with an escape character'; Tag = "MxcStateBackflow`e" }
+    ) {
+        $r = @(Get-Tagged 'own', $Tag, 'PSHOST'); $r.Count | Should -Be 1; $r[0].MessageData | Should -Be 'the location is now /x.'
+        $r[0].Tags -contains 'MxcStateBackflow' | Should -BeFalse; $r[0].Tags | Should -Be 'own', 'PSHOST'; $r[0].Source | Should -Be Mine
+    }
+    It 'does not name this module as its source: <_>' -ForEach 'Microsoft.PowerShell.Mxc', 'microsoft.powershell.mxc', "Microsoft.PowerShell`u{200b}.Mxc" {
+        $r = @(Get-Tagged own $_); $r.Count | Should -Be 1; $r[0].Source | Should -BeExactly ''; $r[0].Tags | Should -Be own
+    }
+    It 'keeps a tag or source that only starts like ours' { $r = @(Get-Tagged MxcStateBackflowOfMine Microsoft.PowerShell.MxcTools); $r[0].Tags | Should -Be MxcStateBackflowOfMine; $r[0].Source | Should -Be Microsoft.PowerShell.MxcTools }
+}
+
 Describe 'What a container sends back' {
     BeforeAll {
         $flags = [Reflection.BindingFlags]'Instance,Static,Public,NonPublic'; $type = $sessions.GetType().Assembly.GetType('Microsoft.PowerShell.Mxc.Runtime.HostState')

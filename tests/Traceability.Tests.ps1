@@ -27,10 +27,12 @@ Describe 'Traceability' {
         $Test | Should -Not -BeNullOrEmpty
         if ($Status -eq 'planned') { $Test | Should -Match '^`(src/\w+/tests|tests/[\w.]+)`$' }
         if ($Status -eq 'covered') {
-            $Test | Should -Match '^`[^`]+` :: `[^`]+`$'
-            $file, $name = [regex]::Matches($Test, '`([^`]+)`').ForEach({ $_.Groups[1].Value })
-            Join-Path $root $file | Should -Exist
-            Get-Content (Join-Path $root $file) -Raw | Should -Match ([regex]::Escape($name))
+            $Test | Should -Match '^`[^`]+` :: `[^`]+`(; `[^`]+` :: `[^`]+`)*$'
+            foreach ($pair in [regex]::Matches($Test, '`([^`]+)` :: `([^`]+)`')) {
+                $file, $name = $pair.Groups[1, 2].Value
+                Join-Path $root $file | Should -Exist
+                Get-Content (Join-Path $root $file) -Raw | Should -Match ([regex]::Escape($name)) -Because "$file must hold every test the row names"
+            }
         }
     }
 }

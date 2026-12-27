@@ -165,6 +165,8 @@ Describe 'Get-MxcContainer and Stop-MxcContainer on what the launch cmdlets star
             Stop-MxcContainer -PolicyName $tree.Name
             & $waitFor 'process' $false
             & $waitFor 'job' $false
+            # The handle finishes once the redirected output is written, which is a moment after the container is gone.
+            $process.WaitForExit(30000) | Should -BeTrue
             $process.HasExited | Should -BeTrue
             $null = Wait-Job $job -Timeout 30
             $job.State | Should -BeIn 'Failed', 'Stopped', 'Completed'

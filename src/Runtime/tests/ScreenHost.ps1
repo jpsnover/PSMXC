@@ -21,7 +21,7 @@ public class ScreenUI : PSHostUserInterface, IHostUISupportsMultipleChoiceSelect
     public override void Write(string v) => L(v); public override void Write(ConsoleColor f, ConsoleColor b, string v) => L(v); public override void WriteLine(string v) => L(v);
     public override void WriteErrorLine(string v) => L(v); public override void WriteDebugLine(string v) => L(v); public override void WriteVerboseLine(string v) => L(v); public override void WriteWarningLine(string v) => L(v);
     public override void WriteProgress(long i, ProgressRecord r) => L(r.Activity, r.StatusDescription, r.CurrentOperation);
-    public override void WriteInformation(InformationRecord r) => L(r.MessageData.ToString());
+    public InformationRecord LastInformation; public override void WriteInformation(InformationRecord r) { LastInformation = r; L(r.MessageData.ToString()); }
     public override Dictionary<string, PSObject> Prompt(string c, string m, Collection<FieldDescription> d) { L(c, m); foreach (var f in d) L(f.Name, f.Label, f.HelpMessage); L("(read)"); return d.ToDictionary(f => f.Name, f => PSObject.AsPSObject(f.ParameterTypeName == "SecureString" ? new SecureString() : (object)"typed")); }
     public override int PromptForChoice(string c, string m, Collection<ChoiceDescription> ch, int d) { L(c, m); foreach (var x in ch) L(x.Label, x.HelpMessage); L("(read)"); return 0; }
     public Collection<int> PromptForChoice(string c, string m, Collection<ChoiceDescription> ch, IEnumerable<int> d) { PromptForChoice(c, m, ch, 0); return new Collection<int> { 0 }; }

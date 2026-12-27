@@ -477,8 +477,8 @@ internal sealed class MxcSession : IMxcSession
     private IEnumerable<MxcRecord> Backflow(JsonObject changes, MxcInvocationContext context) =>
         _state.Apply(changes, context.SessionState, context.ModuleName).Select(static line =>
         {
-            var record = new InformationRecord(line, "Microsoft.PowerShell.Mxc");
-            record.Tags.Add("MxcStateBackflow");
+            var record = new InformationRecord(line, HostCalls.OwnSource);
+            record.Tags.Add(HostCalls.BackflowTag);
             return new MxcRecord(MxcRecordKind.Information, record, 0);
         });
 

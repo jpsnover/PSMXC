@@ -5,6 +5,33 @@ Describe 'Foundation' {
     It 'runs in an unpackaged pwsh, which MXC can contain' {
         $PSHOME | Should -Not -BeLike '*\WindowsApps\*'
     }
+    It 'requires PowerShell 7.4, the minimum the specification names' {
+        (Import-PowerShellDataFile $env:MXC_TEST_MODULE).PowerShellVersion | Should -Be '7.4'
+    }
+    It 'imports and runs a contained command on PowerShell 7.4' {
+        $env:MXC_TEST_PWSH74 | Should -Exist
+        $work = (New-Item -ItemType Directory (Join-Path $TestDrive work74)).FullName
+        $secret = Join-Path $TestDrive secret74.txt; Set-Content $secret TOPSECRET
+        $collect = Join-Path (Split-Path $PSScriptRoot) src/Runtime/tests/CollectAudit.ps1
+        $r = & $env:MXC_TEST_PWSH74 -NoProfile -NonInteractive -Command {
+            param($collect, $work, $secret)
+            $ErrorActionPreference = 'Stop'
+            . $collect
+            $policy = New-MxcPolicy -Name On74 -ForPowerShell |
+                Add-MxcFileRule -ReadOnly (Join-Path (Split-Path $env:MXC_TEST_MODULE) container) -ReadWrite $work
+            $in = Invoke-MxcCommand -MxcPolicy $policy -WorkingDirectory $work {
+                Set-Content ok.txt x
+                $read = try { Get-Content -LiteralPath $using:secret -ErrorAction Stop } catch { 'blocked' }
+                [pscustomobject]@{ Version = "$($PSVersionTable.PSVersion)"; Id = $PID; Read = $read }
+            }
+            [pscustomobject]@{ Host = "$($PSVersionTable.PSVersion)"; HostId = $PID; Version = $in.Version; Id = $in.Id; Read = $in.Read }
+        } -args $collect, $work, $secret
+        $r.Host | Should -BeLike '7.4.*'
+        $r.Version | Should -Be $r.Host                # the container runs the same PowerShell
+        $r.Id | Should -Not -Be $r.HostId
+        $r.Read | Should -Be blocked
+        Join-Path $work ok.txt | Should -Exist
+    }
     It 'denies ungranted reads, writes and network inside a real container' {
         $work = (New-Item -ItemType Directory (Join-Path $TestDrive work)).FullName
         $secret = Join-Path $TestDrive secret.txt; Set-Content $secret TOPSECRET

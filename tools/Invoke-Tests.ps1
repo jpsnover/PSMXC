@@ -1,10 +1,12 @@
 # Runs every test file in its own fresh unpackaged pwsh, several at a time. With -Perf it runs only the
 # *.Perf.Tests.ps1 files, one by one; build.ps1 does that last, one platform at a time, so other load does not distort timings.
-# Tests read MXC_TEST_MODULE (staged manifest) and MXC_EXEC_PATH (the MXC executor for this OS).
+# Tests read MXC_TEST_MODULE (staged manifest), MXC_EXEC_PATH (the MXC executor for this OS) and MXC_TEST_PWSH74 (the
+# oldest PowerShell the module supports).
 param([Parameter(Mandatory)] [string] $ModulePath, [Parameter(Mandatory)] [string] $MxcExec, [Parameter(Mandatory)] [string] $Pester, [Parameter(Mandatory)] [string] $Path,
+    [Parameter(Mandatory)] [string] $MinimumPwsh,
     [switch] $Perf, [int] $FileTimeoutSeconds = 300, [int] $Throttle = [Math]::Clamp([Environment]::ProcessorCount / 2, 1, 4))
 $ErrorActionPreference = 'Stop'
-$env:MXC_TEST_MODULE = $ModulePath; $env:MXC_EXEC_PATH = $MxcExec
+$env:MXC_TEST_MODULE = $ModulePath; $env:MXC_EXEC_PATH = $MxcExec; $env:MXC_TEST_PWSH74 = $MinimumPwsh
 # Some shells set this to Bypass, which hides failures that a user would see.
 $env:PSExecutionPolicyPreference = $null
 $files = @($Path -split ';' | Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem $_ -Recurse -Filter *.Tests.ps1 } |

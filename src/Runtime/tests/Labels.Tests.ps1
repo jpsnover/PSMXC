@@ -94,3 +94,11 @@ Describe 'The labelled host' {
         { $quiet.UI.ReadLine() } | Should -Throw '*NoHostPrompt*'; { $quiet.UI.RawUI.ReadKey('IncludeKeyDown') } | Should -Throw '*NoHostPrompt*'; $screen.Screen.Log.Count | Should -Be 0
     }
 }
+
+Describe 'An information record that a remote session shows on the host' {
+    It 'loses the tag and the source of the host''s own records, and keeps the rest' {
+        $screen = [ScreenHost]::new(); $r = [Management.Automation.InformationRecord]::new("a$([char]8)b", 'Microsoft.PowerShell.Mxc'); $r.Tags.AddRange([string[]]('own', "mxcState`u{200b}Backflow", 'PSHOST'))
+        (New-Labelled $screen $false).UI.WriteInformation($r); $shown = $screen.Screen.LastInformation
+        $shown.MessageData | Should -Be ab; $shown.Tags | Should -Be own, PSHOST; $shown.Source | Should -BeExactly ''; $shown.TimeGenerated | Should -Be $r.TimeGenerated
+    }
+}
