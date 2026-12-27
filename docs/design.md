@@ -148,6 +148,7 @@ Found by Policy while building t/8:
   functions, 2.9 to 3.3 ms for 500, and hashing alone takes 1.9 ms for 10 MB of script and 5.7 ms for 50 MB (Linux).
   The ratio at 500 functions (1.17 to 1.20) does not show the target is met: the script module itself was unexpectedly
   slow at that size (16 to 19 ms), for a reason we have not found.
+  The human accepts this for now; t/80 looks into faster options once everything works.
 - **D28 `$?` after a module's own errors.** In process, only an error the command itself writes with
   `$PSCmdlet.WriteError` makes `$?` false. After `Write-Error`, or an error from a command it calls, `$?` stays true. The
   error record alone doesn't tell the host which happened, so the container reports it in `IMxcInvocation.Succeeded`.
@@ -283,6 +284,7 @@ Found by Policy while building t/8:
 - **D48 No provision-then-exec in phase 0.** The spec lets a session on a backend with a lifecycle (session container, WSL
   container, Windows Sandbox) provision once and `exec` the server. We use create-and-run on every backend, so each
   session gets a new container. This deviates from the spec. Sessions on those backends are untested.
+  The human agreed to leave it out of the first version; it is for later, if one of those backends is needed.
 - **D49 The spec's end-to-end examples, differences.**
   - Example 2: MXC 1.3.0 blocks a denied connection but doesn't record it. Tried on Windows in a real process container
     with a TCP connection, enforced and with `-Permissive`; both blocked it. So `Invoke-MxcLearning` returns file denials and
