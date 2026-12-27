@@ -70,18 +70,26 @@ internal sealed class ContainmentRule
         return decided;
     }
 
-    /// <summary>The path with every link on the way resolved.</summary>
+    /// <summary>The path with every link on the way resolved, also the links inside the targets of links.</summary>
     internal static string RealPath(string path)
     {
         var root = Path.GetPathRoot(path)!;
+        var rest = new Stack<string>(Split(path, root).Reverse());
         var current = root;
-        foreach (var part in path[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        var links = 0;
+        while (rest.TryPop(out var part))
         {
-            current = Path.Combine(current, part);
-            FileSystemInfo info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
-            if (info.LinkTarget is not null) current = info.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? current;
+            var next = Path.Combine(current, part);
+            FileSystemInfo info = Directory.Exists(next) ? new DirectoryInfo(next) : new FileInfo(next);
+            if (info.LinkTarget is null || info.ResolveLinkTarget(returnFinalTarget: false)?.FullName is not { } target) { current = next; continue; }
+            if (++links > 64) throw new MxcException("MxcContainmentUndecided", $"{Names.Show(path)} was not imported: it goes through too many links to tell which module it is.", "Name");
+            // From the top again: the target may go through links itself.
+            root = current = Path.GetPathRoot(target)!;
+            foreach (var p in Split(target, root).Reverse()) rest.Push(p);
         }
         return current;
+
+        static string[] Split(string path, string root) => path[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
     }
 }
 
@@ -240,7 +248,9 @@ internal static class ContainmentPlanner
             policy = policy is null ? own.Clone() : policies.Intersect(policy, own);
         }
         if (policy is null)
-            throw new MxcException("MxcPolicyRequired", $"No policy applies to {module.Name}. Pass -MxcPolicy, or use Import-Module to load it in this process.", "MxcPolicy");
+            throw new MxcException("MxcPolicyRequired", module.Mxc?.Required == true
+                ? $"{module.Name} must be contained (Required in the Mxc key of its manifest), but no policy applies to it. Pass -MxcPolicy."
+                : $"No policy applies to {module.Name}. Pass -MxcPolicy, or use Import-Module to load it in this process.", "MxcPolicy");
         policy = policy.Clone();
         policy.Name ??= given?.Name ?? module.Name;
 

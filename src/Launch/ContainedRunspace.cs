@@ -112,9 +112,6 @@ public abstract class MxcRemotingCmdlet : MxcDenialVariableCmdlet
     private protected const string PipedInvokeCommandScript =
         "param($__mxcParameters) $input | Microsoft.PowerShell.Core\\Invoke-Command @__mxcParameters";
 
-    /// <summary>What checks the information records of an Invoke-Command whose stream 6 is piped into it.</summary>
-    private protected static readonly CmdletInfo RecordCheck = new("Out-MxcContainedRecord", typeof(OutMxcContainedRecordCommand));
-
     private readonly CancellationTokenSource _cancel = new();
 
     private protected void ReportCaptureFailure(MxcContainedRunspace contained)
@@ -150,5 +147,10 @@ public abstract class MxcRemotingCmdlet : MxcDenialVariableCmdlet
         return contained!;
     }
 
-    private protected PSSession NewSession(MxcContainedRunspace contained) => PSSession.Create(contained.Runspace, "MXC", this);
+    /// <summary>
+    /// A PSSession for the runspace. Only a <paramref name="listed"/> one shows in Get-PSSession: PowerShell lists every
+    /// session made with a cmdlet, and one that ends with its command would stay there as Closed.
+    /// </summary>
+    private protected PSSession NewSession(MxcContainedRunspace contained, bool listed = false) =>
+        PSSession.Create(contained.Runspace, "MXC", listed ? this : null);
 }

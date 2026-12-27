@@ -52,4 +52,39 @@ public abstract class ProxyCmdletBase : PSCmdlet
         WriteVerbose($"{module.Name}: no cached proxy fits; asking the module in its container.");
         return session.GetModuleMetadataJson(module.Path);
     }
+
+    private protected static ProxyKeyInputs KeyInputs(ModuleSource module, MxcPolicy policy)
+    {
+        var side = policy.Sidecar;
+        return new ProxyKeyInputs(module.FilesHash, MxcServices.Get<IMxcPolicyService>().GetHash(policy), side.LanguageMode.ToString(), side.EndpointLanguageMode.ToString(), EngineVersion);
+    }
+
+    private protected LockedEntry GetEntry(ModuleSource module, ProxyKeyInputs inputs, MxcPolicy policy, IMxcSession session, OpeningEntry opening)
+    {
+        return Open(module, inputs, policy, () =>
+        {
+            var shipped = ProxyCache.TryReadMetadata(Path.Combine(module.Base, ModuleSource.ShippedFolder), module.FilesHash, inputs.LanguageMode);
+            if (shipped is not null) WriteVerbose($"{module.Name}: using the metadata shipped with the module.");
+            return shipped ?? QueryMetadata(session, module);
+        }, opening);
+    }
+
+    private protected LockedEntry Open(ModuleSource module, ProxyKeyInputs inputs, MxcPolicy policy, Func<string> metadata, OpeningEntry? opening = null)
+    {
+        var key = inputs.ComputeKey();
+        var folder = ProxyCache.FolderFor(module, key);
+        if ((opening is not null ? opening.Take() : ProxyCache.TryOpen(folder, key, out var found) ? found : null) is { } hit) { WriteVerbose($"{module.Name}: proxy loaded from {folder}."); return hit; }
+        // Before the container is asked for anything.
+        CacheLinks.RefuseAbove(folder);
+        string? json = null;
+        if (CacheLinks.Find(folder) is { } link)
+            WriteWarning($"{module.Name}: the cached proxy is not used, because {link} is a link. It is generated again without the link.");
+        else if (Directory.Exists(folder))
+        {
+            WriteWarning($"{module.Name}: the cached proxy was changed or damaged, so it is generated again.");
+            json = ProxyCache.TryReadMetadata(folder, inputs.FilesHash, inputs.LanguageMode);
+        }
+        ProxyCache.Write(folder, module, json ?? metadata(), inputs, policy.ToString());
+        return ProxyCache.TryOpen(folder, key, out var written) ? written : throw new MxcException("MxcProxyDamaged", $"The proxy written to {folder} could not be read back.");
+    }
 }

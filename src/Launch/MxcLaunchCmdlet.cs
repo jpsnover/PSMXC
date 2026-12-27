@@ -147,7 +147,11 @@ public abstract class MxcLaunchCmdlet : PSCmdlet
 
         string? found = null;
         if (bare && !WildcardPattern.ContainsWildcardCharacters(filePath))
+        {
+            // The lookup handler must not put a contained run in the place of what is looked for here.
+            using var _ = MxcCommandLookup.Suppress();
             found = (InvokeCommand.GetCommand(filePath, CommandTypes.Application) as ApplicationInfo)?.Path;
+        }
         else if (!bare)
         {
             var full = ResolveFilePath(filePath, "FilePath");
@@ -183,6 +187,29 @@ public abstract class MxcLaunchCmdlet : PSCmdlet
             Fail(e, policy);
             throw;
         }
+    }
+
+    // $? follows the exit code, as for a native command. Writing an error is the public way to make it false, and one
+    // written while the preference is Ignore leaves no other trace (design D24). A bound -ErrorAction overrides the
+    // preference, so with one the failure is an ordinary error that the action applies to.
+    private protected void ReportExitCode(string program, int exitCode, bool alreadyFailed)
+    {
+        var error = new ErrorRecord(
+            new ApplicationException($"Program \"{program}\" ended with non-zero exit code: {exitCode}."),
+            "ProgramExitedWithNonZeroCode", ErrorCategory.NotSpecified, program);
+        if (MyInvocation.BoundParameters.ContainsKey("ErrorAction") ||
+            LanguagePrimitives.IsTrue(GetVariableValue("PSNativeCommandUseErrorActionPreference")))
+        {
+            WriteError(error);
+            return;
+        }
+        // A lost denial report has made $? false already, and the preference is read only for the first error.
+        if (alreadyFailed) return;
+        var preference = SessionState.PSVariable.Get("ErrorActionPreference");
+        var previous = preference.Value;
+        preference.Value = ActionPreference.Ignore;
+        try { WriteError(error); }
+        finally { preference.Value = previous; }
     }
 
     /// <summary>What every request says for the launcher's audit record. The launcher calls AuditFailed on this thread.</summary>

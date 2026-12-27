@@ -38,6 +38,8 @@ internal sealed class MxcClientTransport : ClientSessionTransportManagerBase
         {
             var reader = new PacketReader(process.StandardOutput!);
             var limit = new ReceiveLimit(ReceiveLimit.MaxObject, _server.Receive, _server.Completed);
+            // A session's own server sends its records in another way, which checks them (HostCalls).
+            var records = _server.MaxUnread is null ? new RecordFilter() : null;
             while (reader.ReadPacket() is { } packet)
             {
                 if (!limit.Accept(packet)) continue;
@@ -47,7 +49,8 @@ internal sealed class MxcClientTransport : ClientSessionTransportManagerBase
                     break;
                 }
                 _writer!.Answered(packet);
-                HandleOutputDataReceived(packet);
+                if (records is null) HandleOutputDataReceived(packet);
+                else foreach (var checkedPacket in records.Pass(packet)) HandleOutputDataReceived(checkedPacket);
             }
         }
         catch (MxcException e) { _server.Violation = e; }

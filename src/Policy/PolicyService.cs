@@ -246,15 +246,31 @@ internal sealed class MxcPolicyService : IMxcPolicyService
             };
             result[name] = value;
         }
+
+        const string Runtime = "XDG_RUNTIME_DIR";
+        if (platform == MxcPlatform.Linux && result.TryGetValue(Runtime, out var folder) && !CanWriteThere(policy, folder))
+            result.Remove(Runtime);
         return result;
     }
+
+    /// <summary>
+    /// Linux programs create files in their runtime folder, pwsh its named mutexes among them, and fail where they
+    /// cannot. A container that is not told of the folder does without it.
+    /// </summary>
+    private static bool CanWriteThere(MxcPolicy policy, string folder) =>
+        // Both, because only the question about reading asks whether the path, links and all, works in the container.
+        Granted(policy, folder, write: false) && Granted(policy, folder, write: true)
+        // A display socket folder that a broad grant covers is denied in the request (D19).
+        && !DisplaySockets.Analyze(policy).Deny.Any(d => PathRules.Physical(Path.GetFullPath(folder)) is { } real && PathRules.IsUnder(real, d));
 
     /// <summary>
     /// Callers ask two questions, and each is answered on the safe side. Read (may I rely on the container having
     /// this path?): the path must work there. Write (could the container change what this path refers to?): only where
     /// the path leads counts, so a link the container lacks does not hide a writable folder from the host.
     /// </summary>
-    public bool IsPathGranted(MxcPolicy policy, string fullPath, bool write)
+    public bool IsPathGranted(MxcPolicy policy, string fullPath, bool write) => Granted(policy, fullPath, write);
+
+    private static bool Granted(MxcPolicy policy, string fullPath, bool write)
     {
         using var shared = LinkLookups.Share();
         if (PathRules.Problem(fullPath, out var normalized, allowRoot: true) is not null) return false;

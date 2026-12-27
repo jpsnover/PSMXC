@@ -11,7 +11,7 @@ public sealed class EnterMxcSessionCommand : MxcRemotingCmdlet
 {
     // Exit-PSSession first checks for WS-Management in the registry, which a Windows process container cannot read, so
     // it fails there and the user cannot leave. The console runs it for "exit" too. This does what it does after the check.
-    private const string ExitFunction = "function global:Exit-PSSession { [CmdletBinding()] param() $Host.PopRunspace() }";
+    internal const string ExitFunction ="function global:Exit-PSSession { [CmdletBinding()] param() $Host.PopRunspace() }";
 
     [Parameter(Mandatory = true, Position = 0)]
     [ValidateNotNull]

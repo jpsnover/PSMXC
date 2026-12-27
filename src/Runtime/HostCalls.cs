@@ -20,6 +20,10 @@ internal static class HostCalls
     // As PowerShell's -eq and -contains compare, which skip characters that are not shown: what they take for ours is refused.
     private static bool Same(string a, string b) => string.Compare(a, b, CultureInfo.InvariantCulture, CompareOptions.IgnoreCase) == 0;
 
+    /// <summary>Whether a text is that source or that tag, as it is or once it has been cleaned for the terminal.</summary>
+    internal static bool IsHosts(string text) => MxcTerminalText.Output(text) is var clean
+        && (Same(text, OwnSource) || Same(text, BackflowTag) || Same(clean, OwnSource) || Same(clean, BackflowTag));
+
     /// <summary>A record with what a contained one may keep of its source and tags.</summary>
     internal static InformationRecord Contained(object? data, string? source, IEnumerable<string?> tags)
     {

@@ -87,9 +87,8 @@ public sealed class InvokeMxcLearningCommand : MxcRemotingCmdlet
             // The script catches the terminating error itself: thrown out of InvokeScript, it would take what the run
             // had already written with it.
             var wrapper = InvokeCommand.NewScriptBlock(
-                "param($__mxcParameters, $__mxcCheck) " +
-                "try { Microsoft.PowerShell.Core\\Invoke-Command @__mxcParameters 2>&1 6>&1 | & $__mxcCheck } catch { $_.Exception }");
-            foreach (var item in InvokeCommand.InvokeScript(true, wrapper, null, new object[] { parameters, RecordCheck }))
+                "param($__mxcParameters) try { Microsoft.PowerShell.Core\\Invoke-Command @__mxcParameters 2>&1 } catch { $_.Exception }");
+            foreach (var item in InvokeCommand.InvokeScript(true, wrapper, null, new object[] { parameters }))
             {
                 if (item?.BaseObject is ErrorRecord error) WriteWarning(MxcTerminalText.Output($"Learning run: {error}"));
                 else if (item?.BaseObject is Exception thrown) WarnEndedWithError(thrown);

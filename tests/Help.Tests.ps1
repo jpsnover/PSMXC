@@ -26,7 +26,7 @@ Describe 'Help' {
             $store = [Microsoft.PowerShell.Mxc.MergeMxcPolicyCommand].Assembly.GetType('Microsoft.PowerShell.Mxc.PolicyStore', $true)
             $null = New-Item -ItemType Directory $root -Force
             foreach ($name in $names) {
-                $help = Get-Help $name -Full; $i = 0
+                $help = Get-Help "Microsoft.PowerShell.Mxc\$name" -Full; $i = 0
                 $common = [Management.Automation.PSCmdlet]::CommonParameters + [Management.Automation.PSCmdlet]::OptionalCommonParameters
                 $results = foreach ($e in $help.examples.example) {
                     # NoRun examples launch, go interactive, or are platform-specific: shown and checked for presence, not run here.
@@ -49,7 +49,7 @@ Describe 'Help' {
                 [pscustomobject]@{
                     Name = $name; Synopsis = "$($help.Synopsis)".Trim(); Description = "$($help.description.Text)"; Examples = @($results)
                     # Read from the one result: Get-Help -Parameter takes over half a second a call on Linux.
-                    Undescribed = @((Get-Command $name).Parameters.Keys | Where-Object { $_ -notin $common } |
+                    Undescribed = @((Get-Command "Microsoft.PowerShell.Mxc\$name").Parameters.Values | Where-Object { $_.Name -notin $common -and -not $_.Attributes.Where({ $_ -is [Parameter] -and $_.DontShow }) } | ForEach-Object Name |
                         Where-Object { $key = $_; -not "$(($help.parameters.parameter | Where-Object name -EQ $key).description.Text)" })
                 }
             }
@@ -69,18 +69,23 @@ Describe 'Help' {
                 foreach ($c in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)) {
                     $cname = $c.GetCommandName()
                     if (-not $cname -or -not $ours.Contains($cname)) { continue }
-                    $info = Get-Command $cname -ErrorAction Ignore
+                    $info = Get-Command "Microsoft.PowerShell.Mxc\$cname" -ErrorAction Ignore
                     if (-not $info) { return "$cname is not a command" }
+                    # What a built-in command takes only beside -MxcPolicy is not in its metadata; its class lists it.
+                    $list = $info.ImplementingType.GetProperty('Added', [Reflection.BindingFlags]'Instance,NonPublic')
+                    $given = $c.CommandElements.Where({ $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -eq 'MxcPolicy' })
+                    $added = $list -and $given ? @($list.GetValue($info.ImplementingType::new()).Item1) : @()
                     $allSets = @($info.ParameterSets.Name)
-                    $sig = foreach ($el in $c.CommandElements) {
+                    $sig = [Collections.Generic.List[object]]::new()   # a list, or one parameter's sets would be unrolled
+                    foreach ($el in $c.CommandElements) {
                         if ($el -isnot [System.Management.Automation.Language.CommandParameterAst]) { continue }
                         $pn = $el.ParameterName
+                        if ($pn -in $added) { continue }
                         try { $meta = $info.ResolveParameter($pn) } catch { return "$cname -$pn : $($_.Exception.InnerException.Message ?? $_.Exception.Message)" }
                         if ($meta.Name -in $common) { continue }
                         $keys = @($meta.ParameterSets.Keys)
-                        if ($keys -contains '__AllParameterSets') { , $allSets } else { , $keys }
+                        $sig.Add(($keys -contains '__AllParameterSets' ? $allSets : $keys))
                     }
-                    $sig = @($sig)
                     if ($sig.Count) {
                         $inter = [Collections.Generic.HashSet[string]]::new([string[]]$sig[0], [StringComparer]::OrdinalIgnoreCase)
                         foreach ($s in $sig) { $inter.IntersectWith([string[]]$s) }

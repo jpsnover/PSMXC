@@ -13,6 +13,7 @@ internal sealed class MxcProcessHandle : IMxcProcess
     private bool _disposed;
     private bool _settled;
     private MxcException? _captureError;
+    private readonly IDisposable? _interrupts;
 
     internal MxcProcessHandle(Sdk.MxcProcess process, MxcLaunchRequest request, IMxcPolicyService policies)
     {
@@ -25,6 +26,7 @@ internal sealed class MxcProcessHandle : IMxcProcess
             StandardOutput = process.StandardOutput;
             StandardError = process.StandardError;
         }
+        else _interrupts = InterruptForwarder.Attach(this);
     }
 
     public int Id { get; }
@@ -79,11 +81,13 @@ internal sealed class MxcProcessHandle : IMxcProcess
     }
 
     /// <summary>
-    /// MXC adds a process id and a GUID to the report's file name and writes a raw event dump beside it. Callers were
-    /// promised one report at DenialsPath. Runs once, under the lock, while the SDK object is still alive.
+    /// What is left to do when it has exited. MXC adds a process id and a GUID to the report's file name and writes a raw
+    /// event dump beside it. Callers were promised one report at DenialsPath. That part runs once, under the lock, while
+    /// the SDK object is still alive.
     /// </summary>
     private void Settle()
     {
+        _interrupts?.Dispose();
         if (_settled || _request.DenialsPath is not { } wanted) return;
         _settled = true;
         try
@@ -149,6 +153,7 @@ internal sealed class MxcProcessHandle : IMxcProcess
         Kill();
         try { WaitForExitAsync().Wait(TimeSpan.FromSeconds(10)); } catch (AggregateException) { }
         lock (_lock) { if (_disposed) return; _disposed = true; }
+        _interrupts?.Dispose();
         _process.Dispose();
     }
 }

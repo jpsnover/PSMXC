@@ -13,13 +13,55 @@ internal static class ContainedCommandLine
         !OperatingSystem.IsWindows() ||
         policy.Containment is "wslc" or "lxc" or "bubblewrap" or "seatbelt" or "microvm" or "hyperlight";
 
-    public static string Build(MxcPolicy policy, string program, IReadOnlyList<string> arguments)
+    public static string Build(MxcPolicy policy, string program, IReadOnlyList<string> arguments) =>
+        BuildAsPassed(policy, program, arguments, null);
+
+    /// <param name="raw">
+    /// The Windows argument string as PowerShell built it for the program. A program that reads its command line itself
+    /// gets exactly that; a batch file and a POSIX shell get the list, quoted here.
+    /// </param>
+    public static string BuildAsPassed(MxcPolicy policy, string program, IReadOnlyList<string> arguments, string? raw)
     {
         if (UsesShell(policy)) return MxcCommandLine.Join(program, arguments, windows: false);
         var extension = Path.GetExtension(program.TrimEnd('.', ' '));
-        return extension.Equals(".cmd", StringComparison.OrdinalIgnoreCase) || extension.Equals(".bat", StringComparison.OrdinalIgnoreCase)
-            ? Batch(Path.Combine(System.Environment.SystemDirectory, "cmd.exe"), program, arguments)
-            : MxcCommandLine.Join(program, arguments, windows: true);
+        if (extension.Equals(".cmd", StringComparison.OrdinalIgnoreCase) || extension.Equals(".bat", StringComparison.OrdinalIgnoreCase))
+            return Batch(Path.Combine(System.Environment.SystemDirectory, "cmd.exe"), program, arguments);
+        if (raw is null) return MxcCommandLine.Join(program, arguments, windows: true);
+        if (raw.Contains('\0')) throw new MxcException("MxcInvalidCommandLine", "The command line contains a null character.", "process.commandLine");
+        return MxcCommandLine.Join(program, Array.Empty<string>(), windows: true) + " " + raw;
+    }
+
+    /// <summary>Splits an argument string as the C runtime does, and .NET for a program's argument string on Unix.</summary>
+    internal static string[] Split(string text)
+    {
+        var arguments = new List<string>();
+        var current = new StringBuilder();
+        var i = 0;
+        while (i < text.Length)
+        {
+            while (i < text.Length && text[i] is ' ' or '\t') i++;
+            if (i == text.Length) break;
+            var quoted = false;
+            current.Clear();
+            while (i < text.Length && (quoted || text[i] is not (' ' or '\t')))
+            {
+                var slashes = 0;
+                while (i < text.Length && text[i] == '\\') { slashes++; i++; }
+                if (i < text.Length && text[i] == '"')
+                {
+                    current.Append('\\', slashes / 2);
+                    if (slashes % 2 == 1) current.Append('"');
+                    else if (quoted && i + 1 < text.Length && text[i + 1] == '"') { current.Append('"'); i++; }
+                    else quoted = !quoted;
+                    i++;
+                    continue;
+                }
+                current.Append('\\', slashes);
+                if (i < text.Length && (quoted || text[i] is not (' ' or '\t'))) current.Append(text[i++]);
+            }
+            arguments.Add(current.ToString());
+        }
+        return arguments.ToArray();
     }
 
     /// <summary>

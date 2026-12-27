@@ -27,15 +27,33 @@ public sealed class ModuleSource
     /// <summary>The Mxc manifest key, or null.</summary>
     public ModuleMxcKey? Mxc { get; private set; }
     private readonly HashSet<string> _listed;
+    private readonly bool _lenient;
+    /// <summary>Modules the manifest loads from outside its folder: RequiredModules, and root or nested modules that are not in it.</summary>
+    internal List<string> Outside { get; } = new();
+    /// <summary>Part of what the manifest loads is computed, so <see cref="Outside"/> may be incomplete.</summary>
+    internal bool HasComputedModules { get; private set; }
+    /// <summary>Why the manifest could not be read; only for a module made by <see cref="ForDecision"/>.</summary>
+    internal MxcException? Unreadable { get; }
 
-    private ModuleSource(string path)
+    /// <summary>
+    /// Enough of a module to decide whether it must be contained. A module we could not run contained is no error here:
+    /// a plain import of it must keep working when nothing asks for containment.
+    /// </summary>
+    internal static ModuleSource ForDecision(string path) => new(path, lenient: true);
+
+    private ModuleSource(string path, bool lenient = false)
     {
+        _lenient = lenient;
         Path = path;
         Base = System.IO.Path.GetDirectoryName(path)!;
         Name = System.IO.Path.GetFileNameWithoutExtension(path);
-        if (!Names.Module.IsMatch(Name)) throw new MxcException("MxcModuleNameInvalid", $"{Names.Show(Name)} is not a module name the proxy generator supports.");
+        if (!lenient && !Names.Module.IsMatch(Name)) throw new MxcException("MxcModuleNameInvalid", $"{Names.Show(Name)} is not a module name the proxy generator supports.");
         _listed = new(PathComparer) { path };
-        if (path.EndsWith(".psd1", StringComparison.OrdinalIgnoreCase)) ReadManifest(path, StaticManifest.Read(path), root: true, depth: 0);
+        if (path.EndsWith(".psd1", StringComparison.OrdinalIgnoreCase))
+        {
+            try { ReadManifest(path, StaticManifest.Read(path), root: true, depth: 0); }
+            catch (MxcException e) when (lenient) { Unreadable = e; }
+        }
         else IsBinary = IsAssembly(path);
     }
 
@@ -46,22 +64,25 @@ public sealed class ModuleSource
         var folder = System.IO.Path.GetDirectoryName(path)!;
         if (root)
         {
-            if (data["ModuleVersion"] is { } v && (ReferenceEquals(v, StaticManifest.Unknown) || !Version.TryParse(v.ToString(), out _)))
+            if (!_lenient && data["ModuleVersion"] is { } v && (ReferenceEquals(v, StaticManifest.Unknown) || !Version.TryParse(v.ToString(), out _)))
                 throw new MxcException("MxcManifestInvalid", $"ModuleVersion in {path} is not a constant version.");
-            if (data["ModuleVersion"] is { } version) Version = Version.Parse(version.ToString()!);
+            if (data["ModuleVersion"] is { } version && Version.TryParse(version.ToString(), out var parsed)) Version = parsed;
             if (data["GUID"] is string g && Guid.TryParse(g, out var guid)) Guid = guid;
-            Mxc = ModuleMxcKey.Read(data, this);
+            if (!_lenient) Mxc = ModuleMxcKey.Read(data, this);
             foreach (var r in Values(data["RequiredModules"]))
-                if ((r is Hashtable h ? h["ModuleName"] : r) is string required) RequiredModules.Add(required);
+                if ((r is Hashtable h ? h["ModuleName"] : r) is string required) { RequiredModules.Add(required); Outside.Add(required); }
+                else HasComputedModules = true;
         }
         foreach (var key in new[] { "RootModule", "ModuleToProcess", "NestedModules" })
         {
             foreach (var item in Values(data[key]))
             {
-                if (ReferenceEquals(item, StaticManifest.Unknown) && key != "NestedModules") throw new MxcException("MxcManifestInvalid", $"{key} in {path} is not a constant.");
+                if (ReferenceEquals(item, StaticManifest.Unknown)) HasComputedModules = true;
+                if (!_lenient && ReferenceEquals(item, StaticManifest.Unknown) && key != "NestedModules") throw new MxcException("MxcManifestInvalid", $"{key} in {path} is not a constant.");
                 if ((item is Hashtable h ? h["ModuleName"] : item) is not string name || name.Length == 0) continue;
                 var file = Inside(folder, name) ?? Inside(folder, name + ".psd1") ?? Inside(folder, name + ".psm1") ?? Inside(folder, name + ".dll")
                     ?? Inside(folder, System.IO.Path.Combine(name, name + ".psd1")) ?? Inside(folder, System.IO.Path.Combine(name, name + ".psm1"));
+                if (file is null) Outside.Add(name);
                 if (file is null || !_listed.Add(file)) continue;
                 IsBinary |= IsAssembly(file);
                 if (file.EndsWith(".psd1", StringComparison.OrdinalIgnoreCase) && depth < 8) ReadManifest(file, StaticManifest.Read(file), root: false, depth + 1);
@@ -143,7 +164,7 @@ public sealed class ModuleSource
         if (fullPath is not null)
         {
             ModuleSource? found = null;
-            var file = Directory.Exists(fullPath) ? FromFolder(fullPath, System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(fullPath)), Any, out found) ?? FromVersions(fullPath, Any)
+            var file = Directory.Exists(fullPath) ? FromVersions(fullPath, Any) ?? FromFolder(fullPath, System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(fullPath)), Any, out found)
                 : File.Exists(fullPath) ? fullPath : null;
             if (file is null) throw NotFound(nameOrPath, null);
             var source = found ?? new ModuleSource(System.IO.Path.GetFullPath(file));
@@ -200,8 +221,14 @@ public sealed class ModuleSource
 }
 
 /// <summary>The PrivateData.PSData.Mxc key: a module's own request for containment.</summary>
-public sealed class ModuleMxcKey
+public sealed partial class ModuleMxcKey
 {
+    // Not just the three letters: they also occur by chance in the signature at the end of a manifest.
+    [GeneratedRegex(@"(?<![\w+/])Mxc[""']?\s*=", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Key();
+    /// <summary>Whether a manifest may have the key. Most do not, and then it need not be parsed.</summary>
+    internal static bool IsMentioned(string manifestText) => Key().IsMatch(manifestText);
+
     /// <summary>Full path of the policy file inside the module, or null.</summary>
     public string? PolicyPath { get; private init; }
     public PSLanguageMode? LanguageMode { get; private init; }

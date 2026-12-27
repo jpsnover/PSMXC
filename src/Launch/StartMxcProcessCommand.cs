@@ -93,6 +93,14 @@ public sealed class StartMxcProcessCommand : MxcDenialVariableCmdlet
     [ValidateNotNullOrEmpty]
     public string? RedirectStandardError { get; set; }
 
+    /// <summary>For Start-Process -MxcPolicy: the list is joined with spaces, and split again, as Start-Process does.</summary>
+    [Parameter(DontShow = true)]
+    public SwitchParameter JoinArgumentList { get; set; }
+
+    /// <summary>For pwsh -MxcPolicy: on this console, with $LASTEXITCODE and $? as for a program.</summary>
+    [Parameter(DontShow = true)]
+    public SwitchParameter AsNativeProgram { get; set; }
+
     [Parameter]
     public string? Verb { get; set; }
 
@@ -116,7 +124,16 @@ public sealed class StartMxcProcessCommand : MxcDenialVariableCmdlet
         var plan = Prepare(MxcPolicy);
         var executable = ResolveExecutable(FilePath, plan.Policy);
         string commandLine = "";
-        try { commandLine = ContainedCommandLine.Build(plan.Policy, executable, ArgumentList ?? Array.Empty<string>()); }
+        var arguments = ArgumentList ?? Array.Empty<string>();
+        string? raw = null;
+        if (AsNativeProgram) arguments = WithoutHistory(arguments, plan.Policy);
+        if (JoinArgumentList)
+        {
+            raw = string.Join(' ', arguments);
+            arguments = ContainedCommandLine.Split(raw);
+            if (raw.Length == 0) raw = null;
+        }
+        try { commandLine = ContainedCommandLine.BuildAsPassed(plan.Policy, executable, arguments, raw); }
         catch (MxcException e) { Fail(e, plan.Policy); }
 
         var input = RedirectPath(RedirectStandardInput, nameof(RedirectStandardInput), plan.Policy);
@@ -149,24 +166,57 @@ public sealed class StartMxcProcessCommand : MxcDenialVariableCmdlet
             }
         }
 
+        // The host then leaves the console and Ctrl+C to the program, as it does for one it starts itself.
+        if (AsNativeProgram) Host.NotifyBeginApplication();
         var completion = RunAsync(process, redirected, streams, capture);
         if (PassThru) WriteObject(new MxcProcessHandle(process, completion, capture, plan, executable));
         if (!Wait) return;
 
         _waiting = process;
-        if (_stopping) process.Kill();
+        if (_stopping) Stop();
         try { completion.GetAwaiter().GetResult(); }
         catch (Exception e) when (e is IOException or MxcException)
         {
             WriteError(new ErrorRecord(e, "MxcProcessFailed", ErrorCategory.OperationStopped, plan.Policy));
         }
         if (capture?.Failure is { } failure) WriteError(ToErrorRecord(failure, plan.Policy));
+        if (!AsNativeProgram) return;
+        Host.NotifyEndApplication();
+        if (!completion.IsCompletedSuccessfully) return;
+        SessionState.PSVariable.Set("global:LASTEXITCODE", completion.Result);
+        if (completion.Result != 0) ReportExitCode("pwsh", completion.Result, capture?.Failure is not null);
     }
 
     protected override void StopProcessing()
     {
         _stopping = true;
-        _waiting?.Kill();
+        Stop();
+    }
+
+    // Ctrl+C at a contained shell is for the shell, which gets it from the console itself. PowerShell leaves a program
+    // that has its console running in the same way, and stops the pipeline when it ends.
+    private void Stop()
+    {
+        if (!AsNativeProgram) _waiting?.Kill();
+    }
+
+    /// <summary>
+    /// PSReadLine of a shell that may not write its history file reports that at the first line typed, over what is
+    /// typed. Such a shell is told not to save history, unless the arguments leave no room to tell it.
+    /// </summary>
+    private static string[] WithoutHistory(string[] arguments, Policy policy)
+    {
+        var noExit = arguments.Where(a => a.Length >= 4 && "-noexit".StartsWith(a, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (!MxcRedirectedProgram.IsInteractive(arguments.Except(noExit).ToArray())) return arguments;
+        var data = OperatingSystem.IsWindows()
+            ? Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.ApplicationData), "Microsoft", "Windows", "PowerShell")
+            : Path.Combine(System.Environment.GetEnvironmentVariable("XDG_DATA_HOME") is { Length: > 0 } xdg ? xdg
+                : Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile), ".local", "share"), "powershell");
+        if (PolicyService.IsPathGranted(policy, Path.Combine(data, "PSReadLine"), write: true)) return arguments;
+        return arguments.Except(noExit).Concat(new[]
+        {
+            "-NoExit", "-Command", "Set-PSReadLineOption -HistorySaveStyle SaveNothing -ErrorAction Ignore",
+        }).ToArray();
     }
 
     /// <summary>Feeds and drains the pipes, then releases everything. Runs on after the cmdlet without -Wait.</summary>

@@ -51,11 +51,6 @@ public sealed class InvokeMxcCommandCommand : MxcRemotingCmdlet, IDisposable
         var wrapper = InvokeCommand.NewScriptBlock(InvokeCommandScript);
         _pipeline = wrapper.GetSteppablePipeline(CommandOrigin.Internal, new object[] { parameters });
         _pipeline.Begin(this);
-        // Before any record can arrive: the script's records are written while input is processed and at the end.
-        if (!ContainedRecord.TryCheckInformation(_pipeline, this))
-            Fail("MxcRecordCheckUnavailable",
-                "This PowerShell version does not let the information records of a contained command be checked, so it is not run.",
-                ErrorCategory.NotImplemented, plan.Policy);
     }
 
     protected override void ProcessRecord()

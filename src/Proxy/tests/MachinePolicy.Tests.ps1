@@ -67,6 +67,41 @@ Config false '[{ "MxcPolicy": "Missing" }]'
 $r.Missing = Try-Import @{ MxcPolicy = $mine }
 Config false '[{ "Oops": 1 }]'
 $r.Malformed = Try-Import @{ MxcPolicy = $mine }
+# A plain Import-Module and auto-loading, with the module on PSModulePath.
+$env:PSModulePath = (Split-Path $f) + [IO.Path]::PathSeparator + $env:PSModulePath
+Set-Content (Join-Path $f Widgets.psm1) '$global:ranInHost = $true; function Get-Widget { "host" }'
+Set-Content (Join-Path $f Widgets.psd1) (((Get-Content (Join-Path $f Widgets.psd1) -Raw).Trim() -replace '\}$', "; FunctionsToExport = 'Get-Widget' }"))
+function Try-Plain([scriptblock] $Do) {
+    Get-Module Widgets | Remove-Module; $global:ranInHost = $false
+    $e = try { $null = & $Do; 'none' } catch { $_.FullyQualifiedErrorId.Split(',')[0] }
+    @{ Error = $e; Policy = (Get-Module Widgets).MxcPolicy.Name; Ran = $ranInHost }
+}
+Config false
+$r.Plain = Try-Plain { Import-Module Widgets }
+$r.PlainAuto = Try-Plain { Get-Widget }
+Config false '[{ "Match": { "Name": "Other" }, "MxcPolicy": "Untrusted" }]'
+$r.PlainOther = Try-Plain { Import-Module Widgets }
+$r.PlainOtherAuto = Try-Plain { Get-Widget }
+Config false '[{ "Oops": 1 }]'
+$r.PlainMalformed = Try-Plain { Import-Module Widgets }
+$r.PlainMalformedAuto = Try-Plain { Get-Widget }
+# A rule for the module's own folder, and the module reached through a link inside the target of another link.
+$type = $IsWindows ? 'Junction' : 'SymbolicLink'
+$links = (New-Item -ItemType Directory (Join-Path $TestRoot links)).FullName
+$middle = (New-Item -ItemType $type (Join-Path $links middle) -Target (Split-Path $f)).FullName
+$outer = (New-Item -ItemType Directory (Join-Path $links outer)).FullName
+$linked = (New-Item -ItemType $type (Join-Path $outer Widgets) -Target (Join-Path $middle Widgets)).FullName
+try {
+    $path = ConvertTo-Json (Join-Path (Split-Path $f) '*')
+    Config false "[{ `"Match`": { `"Path`": $path }, `"MxcPolicy`": `"Untrusted`" }]"
+    $direct = $f; $f = $linked
+    $r.Linked = Try-Import @{ MxcPolicy = $mine }
+    $r.PlainLinked = Try-Plain { Import-Module $linked }
+    $env:PSModulePath = $outer + [IO.Path]::PathSeparator + $env:PSModulePath
+    $r.PlainLinkedAuto = Try-Plain { Get-Widget }
+    $f = $direct
+}
+finally { foreach ($l in $linked, $middle) { (Get-Item $l).Delete() } }
 $r | ConvertTo-Json -Depth 6 | Set-Content $Out
 Remove-TestRoot
 '@
@@ -116,5 +151,23 @@ Describe 'ModuleContainment otherwise' {
     It 'leaves an exempt module to the caller' {
         $r.Exempt.Error | Should -Be MxcPolicyRequired
         $r.ExemptOwn.Policy | Should -Be Mine
+    }
+}
+Describe 'ModuleContainment by path, for a module behind a link in the target of another link' {
+    It 'applies the machine''s policy to Import-MxcModule' { $r.Linked.Error | Should -BeNullOrEmpty; $r.Linked.Paths | Should -Contain 'machine-only' }
+    It 'contains a plain import and auto-loading' {
+        $r.PlainLinked.Error | Should -Be none
+        foreach ($x in $r.PlainLinked, $r.PlainLinkedAuto) { $x.Policy | Should -Be Untrusted; $x.Ran | Should -BeFalse }
+    }
+}
+Describe 'ModuleContainment on a plain Import-Module and on auto-loading' {
+    It 'contains the module' {
+        foreach ($x in $r.Plain, $r.PlainAuto) { $x.Policy | Should -Be Untrusted; $x.Ran | Should -BeFalse }
+    }
+    It 'leaves a module that no rule names alone' {
+        foreach ($x in $r.PlainOther, $r.PlainOtherAuto) { $x.Error | Should -Be none; $x.Policy | Should -BeNullOrEmpty; $x.Ran | Should -BeTrue }
+    }
+    It 'refuses everything when the rules are malformed' {
+        foreach ($x in $r.PlainMalformed, $r.PlainMalformedAuto) { $x.Error | Should -Be MxcMachinePolicyInvalid; $x.Ran | Should -BeFalse }
     }
 }

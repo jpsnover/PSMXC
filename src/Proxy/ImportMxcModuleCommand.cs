@@ -36,10 +36,14 @@ public sealed class ImportMxcModuleCommand : ProxyCmdletBase
     [Parameter] public Version? RequiredVersion { get; set; }
     [Parameter] [ValidatePattern(@"\A[A-Za-z0-9_]{1,64}\z")] public string? Prefix { get; set; }
     [Parameter] public SwitchParameter Global { get; set; }
+    [Parameter] [ValidateSet("Local", "Global")] public string? Scope { get; set; }
     [Parameter] public SwitchParameter DisableNameChecking { get; set; }
     [Parameter] public SwitchParameter NoClobber { get; set; }
     [Parameter] public SwitchParameter Force { get; set; }
     [Parameter] public SwitchParameter PassThru { get; set; }
+
+    private bool IsLocal => "Local".Equals(Scope, StringComparison.OrdinalIgnoreCase);
+    private bool IsGlobal => Global || "Global".Equals(Scope, StringComparison.OrdinalIgnoreCase);
 
     private T? Given<T>(string name, T value) where T : struct => MyInvocation.BoundParameters.ContainsKey(name) ? value : null;
 
@@ -71,6 +75,8 @@ public sealed class ImportMxcModuleCommand : ProxyCmdletBase
             var (old, uncontained) = FindLoaded(module);
             if (!Force && old is not null && MxcProxyModules.Find(old)?.Session == session && old.Prefix == (Prefix ?? ""))
             {
+                // As the built-in does: its commands may not be in this scope yet.
+                Run(IsLocal ? s_importLoadedLocal : s_importLoaded, old, Prefix ?? "", IsGlobal, DisableNameChecking.ToBool(), NoClobber.ToBool());
                 if (PassThru) WriteObject(old);
                 return;
             }
@@ -124,41 +130,6 @@ public sealed class ImportMxcModuleCommand : ProxyCmdletBase
         return session;
     }
 
-    private static ProxyKeyInputs KeyInputs(ModuleSource module, MxcPolicy policy)
-    {
-        var side = policy.Sidecar;
-        return new ProxyKeyInputs(module.FilesHash, MxcServices.Get<IMxcPolicyService>().GetHash(policy), side.LanguageMode.ToString(), side.EndpointLanguageMode.ToString(), EngineVersion);
-    }
-
-    private LockedEntry GetEntry(ModuleSource module, ProxyKeyInputs inputs, MxcPolicy policy, IMxcSession session, OpeningEntry opening)
-    {
-        return Open(module, inputs, policy, () =>
-        {
-            var shipped = ProxyCache.TryReadMetadata(Path.Combine(module.Base, ModuleSource.ShippedFolder), module.FilesHash, inputs.LanguageMode);
-            if (shipped is not null) WriteVerbose($"{module.Name}: using the metadata shipped with the module.");
-            return shipped ?? QueryMetadata(session, module);
-        }, opening);
-    }
-
-    private LockedEntry Open(ModuleSource module, ProxyKeyInputs inputs, MxcPolicy policy, Func<string> metadata, OpeningEntry? opening = null)
-    {
-        var key = inputs.ComputeKey();
-        var folder = ProxyCache.FolderFor(module, key);
-        if ((opening is not null ? opening.Take() : ProxyCache.TryOpen(folder, key, out var found) ? found : null) is { } hit) { WriteVerbose($"{module.Name}: proxy loaded from {folder}."); return hit; }
-        // Before the container is asked for anything.
-        CacheLinks.RefuseAbove(folder);
-        string? json = null;
-        if (CacheLinks.Find(folder) is { } link)
-            WriteWarning($"{module.Name}: the cached proxy is not used, because {link} is a link. It is generated again without the link.");
-        else if (Directory.Exists(folder))
-        {
-            WriteWarning($"{module.Name}: the cached proxy was changed or damaged, so it is generated again.");
-            json = ProxyCache.TryReadMetadata(folder, inputs.FilesHash, inputs.LanguageMode);
-        }
-        ProxyCache.Write(folder, module, json ?? metadata(), inputs, policy.ToString());
-        return ProxyCache.TryOpen(folder, key, out var written) ? written : throw new MxcException("MxcProxyDamaged", $"The proxy written to {folder} could not be read back.");
-    }
-
     /// <summary>Design D18: a proxy is a function, and functions win over cmdlets.</summary>
     private void RefuseReservedNames(ProxyCacheEntry entry)
     {
@@ -205,7 +176,7 @@ public sealed class ImportMxcModuleCommand : ProxyCmdletBase
         if (entry.ComputedMembers.Count > 0) session.AddModule(module.Path, entry.ComputedMembers);
         foreach (var d in entry.Dropped) WriteVerbose($"{module.Name}: not available in the host: {d}");
         PSModuleInfo? proxy = null;
-        foreach (var r in Run(s_importModule, entry.ManifestPath, Prefix ?? "", Global.ToBool(), DisableNameChecking.ToBool(), NoClobber.ToBool()))
+        foreach (var r in Run(IsLocal ? s_importLocal : s_importModule, entry.ManifestPath, Prefix ?? "", IsGlobal, DisableNameChecking.ToBool(), NoClobber.ToBool()))
             if (r.BaseObject is PSModuleInfo m) proxy = m;
         if (proxy is null) throw new MxcException("MxcProxyDamaged", $"The proxy in {entry.Path} did not load as a module.");
         MxcProxyModules.Bind(proxy, new MxcProxyBinding(session, module.Name, module.Path));
@@ -236,6 +207,9 @@ public sealed class ImportMxcModuleCommand : ProxyCmdletBase
     private static readonly ScriptBlock s_getModule = ScriptBlock.Create("Microsoft.PowerShell.Core\\Get-Module -Name $args[0]"),
         s_removeModule = ScriptBlock.Create("Microsoft.PowerShell.Core\\Remove-Module -ModuleInfo $args[0] -Force"),
         s_importModule = ScriptBlock.Create("Microsoft.PowerShell.Core\\Import-Module -Name $args[0] -Prefix $args[1] -Global:$args[2] -DisableNameChecking:$args[3] -NoClobber:$args[4] -PassThru -Force -ErrorAction Stop"),
+        s_importLocal = ScriptBlock.Create("Microsoft.PowerShell.Core\\Import-Module -Name $args[0] -Prefix $args[1] -Scope Local -DisableNameChecking:$args[3] -NoClobber:$args[4] -PassThru -Force -ErrorAction Stop"),
+        s_importLoaded = ScriptBlock.Create("Microsoft.PowerShell.Core\\Import-Module -ModuleInfo $args[0] -Prefix $args[1] -Global:$args[2] -DisableNameChecking:$args[3] -NoClobber:$args[4] -ErrorAction Stop"),
+        s_importLoadedLocal = ScriptBlock.Create("Microsoft.PowerShell.Core\\Import-Module -ModuleInfo $args[0] -Prefix $args[1] -Scope Local -DisableNameChecking:$args[3] -NoClobber:$args[4] -ErrorAction Stop"),
         s_getTypeData = ScriptBlock.Create("Microsoft.PowerShell.Utility\\Get-TypeData -TypeName $args[0]"),
         s_getFormatData = ScriptBlock.Create("Microsoft.PowerShell.Utility\\Get-FormatData -TypeName $args[0]");
 

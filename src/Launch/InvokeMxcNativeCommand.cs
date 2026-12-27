@@ -56,6 +56,10 @@ public sealed class InvokeMxcNativeCommand : MxcDenialVariableCmdlet, IDisposabl
     [AllowEmptyString]
     public PSObject? InputObject { get; set; }
 
+    /// <summary>For $PSNativeCommandMxcPolicy: the Windows argument string as PowerShell built it for the program.</summary>
+    [Parameter(DontShow = true)]
+    public string? MxcRawArguments { get; set; }
+
     /// <summary>Emit standard output as byte arrays instead of lines of text.</summary>
     [Parameter]
     public SwitchParameter AsByteStream { get; set; }
@@ -74,7 +78,7 @@ public sealed class InvokeMxcNativeCommand : MxcDenialVariableCmdlet, IDisposabl
         var arguments = new List<string>();
         Flatten(MxcArgumentList, arguments);
         string commandLine = "";
-        try { commandLine = ContainedCommandLine.Build(plan.Policy, executable, arguments); }
+        try { commandLine = ContainedCommandLine.BuildAsPassed(plan.Policy, executable, arguments, MxcRawArguments); }
         catch (MxcException e) { Fail(e, plan.Policy); }
 
         var encoding = GetVariableValue("OutputEncoding");
@@ -107,30 +111,7 @@ public sealed class InvokeMxcNativeCommand : MxcDenialVariableCmdlet, IDisposabl
         _capture?.Collect(_process);
         if (_capture?.Failure is { } failure) WriteError(ToErrorRecord(failure, failure.Policy));
         SessionState.PSVariable.Set("global:LASTEXITCODE", exitCode);
-        if (exitCode != 0) ReportExitCode(exitCode);
-    }
-
-    // $? follows the exit code, as for a native command. Writing an error is the public way to make it false, and one
-    // written while the preference is Ignore leaves no other trace (design D24). A bound -ErrorAction overrides the
-    // preference, so with one the failure is an ordinary error that the action applies to.
-    private void ReportExitCode(int exitCode)
-    {
-        var error = new ErrorRecord(
-            new ApplicationException($"Program \"{MxcFilePath}\" ended with non-zero exit code: {exitCode}."),
-            "ProgramExitedWithNonZeroCode", ErrorCategory.NotSpecified, MxcFilePath);
-        if (MyInvocation.BoundParameters.ContainsKey("ErrorAction") ||
-            LanguagePrimitives.IsTrue(GetVariableValue("PSNativeCommandUseErrorActionPreference")))
-        {
-            WriteError(error);
-            return;
-        }
-        // A lost denial report has made $? false already, and the preference is read only for the first error.
-        if (_capture?.Failure is not null) return;
-        var preference = SessionState.PSVariable.Get("ErrorActionPreference");
-        var previous = preference.Value;
-        preference.Value = ActionPreference.Ignore;
-        try { WriteError(error); }
-        finally { preference.Value = previous; }
+        if (exitCode != 0) ReportExitCode(MxcFilePath, exitCode, _capture?.Failure is not null);
     }
 
     private void FailIfLineTooLong()
