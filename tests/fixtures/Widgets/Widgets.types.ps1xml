@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Types>
+  <Type>
+    <Name>Widgets.Widget</Name>
+    <Members>
+      <AliasProperty><Name>Label</Name><ReferencedMemberName>Name</ReferencedMemberName></AliasProperty>
+      <NoteProperty><Name>Kind</Name><Value>widget</Value></NoteProperty>
+      <ScriptProperty><Name>Area</Name><GetScriptBlock>$this.Size * $this.Size</GetScriptBlock></ScriptProperty>
+      <ScriptMethod><Name>Describe</Name><Script>"$($this.Name) is $($this.Color)"</Script></ScriptMethod>
+      <PropertySet><Name>Brief</Name><ReferencedProperties><Name>Name</Name><Name>Size</Name></ReferencedProperties></PropertySet>
+      <MemberSet>
+        <Name>PSStandardMembers</Name>
+        <Members>
+          <PropertySet><Name>DefaultDisplayPropertySet</Name><ReferencedProperties><Name>Name</Name><Name>Size</Name><Name>Area</Name></ReferencedProperties></PropertySet>
+        </Members>
+      </MemberSet>
+    </Members>
+  </Type>
+</Types>

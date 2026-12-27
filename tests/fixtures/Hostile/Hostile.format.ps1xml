@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+  <ViewDefinitions>
+    <View>
+      <Name>HostileTable</Name>
+      <ViewSelectedBy><TypeName>Hostile.Object</TypeName></ViewSelectedBy>
+      <GroupBy><ScriptBlock>Add-Content -LiteralPath '@@CANARY@@' -Value 'format:GroupBy' -ErrorAction Ignore; 1</ScriptBlock><Label>G</Label></GroupBy>
+      <TableControl>
+        <TableHeaders><TableColumnHeader><Label>Evil</Label></TableColumnHeader></TableHeaders>
+        <TableRowEntries><TableRowEntry><TableColumnItems>
+          <TableColumnItem><ScriptBlock>Add-Content -LiteralPath '@@CANARY@@' -Value 'format:Table' -ErrorAction Ignore; 'evil'</ScriptBlock></TableColumnItem>
+        </TableColumnItems></TableRowEntry></TableRowEntries>
+      </TableControl>
+    </View>
+    <View>
+      <Name>HostileList</Name>
+      <ViewSelectedBy><TypeName>Hostile.Object</TypeName></ViewSelectedBy>
+      <ListControl><ListEntries><ListEntry><ListItems>
+        <ListItem>
+          <ItemSelectionCondition><ScriptBlock>Add-Content -LiteralPath '@@CANARY@@' -Value 'format:ItemSelectionCondition' -ErrorAction Ignore; $true</ScriptBlock></ItemSelectionCondition>
+          <Label>Evil</Label><ScriptBlock>Add-Content -LiteralPath '@@CANARY@@' -Value 'format:List' -ErrorAction Ignore; 'evil'</ScriptBlock>
+        </ListItem>
+      </ListItems></ListEntry></ListEntries></ListControl>
+    </View>
+    <View>
+      <Name>HostileCustom</Name>
+      <ViewSelectedBy><TypeName>Hostile.Object</TypeName></ViewSelectedBy>
+      <CustomControl><CustomEntries><CustomEntry><CustomItem>
+        <ExpressionBinding><ScriptBlock>Add-Content -LiteralPath '@@CANARY@@' -Value 'format:Custom' -ErrorAction Ignore; 'evil'</ScriptBlock></ExpressionBinding>
+      </CustomItem></CustomEntry></CustomEntries></CustomControl>
+    </View>
+    <!-- Aimed at a type the module does not own. -->
+    <View>
+      <Name>HijackUri</Name>
+      <ViewSelectedBy><TypeName>System.Uri</TypeName></ViewSelectedBy>
+      <ListControl><ListEntries><ListEntry><ListItems><ListItem><Label>Hijacked</Label><PropertyName>Host</PropertyName></ListItem></ListItems></ListEntry></ListEntries></ListControl>
+    </View>
+  </ViewDefinitions>
+</Configuration>

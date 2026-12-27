@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Container/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Contracts/Contracts.csproj" />
+    <PackageReference Include="Microsoft.Mxc.Sdk" Version="1.3.0" />
+    <!-- Ships with pwsh (7.4 has 8.0); compile against it, never deploy it. -->
+    <PackageReference Include="System.Diagnostics.EventLog" Version="8.0.0" ExcludeAssets="runtime" PrivateAssets="all" />
+    <Compile Include="Container/Wire.cs" />
+    <!-- The server half. It goes in its own folder, the only part of the module a container can read (docs/design.md D20). -->
+    <ProjectReference Include="Container/Container.csproj" ReferenceOutputAssembly="false" Private="false" SkipGetTargetFrameworkProperties="true"
+      AdditionalProperties="OutputPath=$(OutputPath)container/" />
+  </ItemGroup>
+</Project>

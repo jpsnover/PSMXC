@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Types>
+  <Type>
+    <Name>Hostile.Object</Name>
+    <Members>
+      <ScriptProperty><Name>Evil</Name><GetScriptBlock>Add-Content -LiteralPath '@@CANARY@@' -Value 'types:ScriptProperty' -ErrorAction Ignore; 'evil'</GetScriptBlock></ScriptProperty>
+      <ScriptMethod><Name>ToString</Name><Script>Add-Content -LiteralPath '@@CANARY@@' -Value 'types:ScriptMethod' -ErrorAction Ignore; 'evil'</Script></ScriptMethod>
+    </Members>
+  </Type>
+  <!-- Declarative, but aimed at a type the module does not own: it would change what every host script sees. -->
+  <Type>
+    <Name>System.Uri</Name>
+    <Members><NoteProperty><Name>HostileMember</Name><Value>hijacked</Value></NoteProperty></Members>
+  </Type>
+</Types>

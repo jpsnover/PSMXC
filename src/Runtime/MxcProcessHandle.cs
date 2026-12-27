@@ -1,0 +1,154 @@
+using Sdk = Microsoft.Mxc.Sdk.V1;
+
+namespace Microsoft.PowerShell.Mxc.Runtime;
+
+internal sealed class MxcProcessHandle : IMxcProcess
+{
+    private readonly Sdk.MxcProcess _process;
+    private readonly MxcLaunchRequest _request;
+    private readonly IMxcPolicyService _policies;
+    private readonly object _lock = new();
+    private Task<int>? _exit;
+    private int? _exitCode;
+    private bool _disposed;
+    private bool _settled;
+    private MxcException? _captureError;
+
+    internal MxcProcessHandle(Sdk.MxcProcess process, MxcLaunchRequest request, IMxcPolicyService policies)
+    {
+        _process = process; _request = request; _policies = policies;
+        Id = checked((int)process.Id);
+        // Taken now: the SDK drains or closes streams nobody has taken once someone waits.
+        if (!request.InheritConsole)
+        {
+            StandardInput = process.StandardInput;
+            StandardOutput = process.StandardOutput;
+            StandardError = process.StandardError;
+        }
+    }
+
+    public int Id { get; }
+    public Stream? StandardInput { get; }
+    public Stream? StandardOutput { get; }
+    public Stream? StandardError { get; }
+
+    public bool HasExited
+    {
+        get
+        {
+            lock (_lock)
+            {
+                if (_exitCode is not null || _disposed) return true;
+                if (_exit is { IsCompleted: true }) return true;
+                if (!_process.TryGetExitCode(out var code)) return false;
+                _exitCode = code;
+                Settle();
+                return true;
+            }
+        }
+    }
+
+    public Task<int> WaitForExitAsync(CancellationToken cancellationToken = default)
+    {
+        Task<int> exit;
+        lock (_lock)
+        {
+            if (_exitCode is { } code) return Task.FromResult(code);
+            exit = _exit ??= WaitCoreAsync();
+        }
+        return exit.WaitAsync(cancellationToken);
+    }
+
+    // One wait for the process's whole life: a caller that cancels abandons the wait, not the process.
+    private async Task<int> WaitCoreAsync()
+    {
+        try
+        {
+            var result = await _process.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            lock (_lock) { _exitCode = result.ExitCode; Settle(); }
+            return result.ExitCode;
+        }
+        catch (Sdk.MxcException e) { throw MxcLauncher.Refused(e, _request.Policy); }
+    }
+
+    public void Kill()
+    {
+        lock (_lock) if (_disposed || _exitCode is not null) return;
+        try { _process.Kill(); }
+        catch (Exception) when (HasExited) { }
+    }
+
+    /// <summary>
+    /// MXC adds a process id and a GUID to the report's file name and writes a raw event dump beside it. Callers were
+    /// promised one report at DenialsPath. Runs once, under the lock, while the SDK object is still alive.
+    /// </summary>
+    private void Settle()
+    {
+        if (_settled || _request.DenialsPath is not { } wanted) return;
+        _settled = true;
+        try
+        {
+            var metadata = _process.OutputMetadata;
+            if (metadata?.CaptureDenials?.OutputPath is { } written)
+            {
+                if (!string.Equals(written, wanted, StringComparison.OrdinalIgnoreCase)) File.Move(written, wanted, overwrite: true);
+                File.Delete(Path.ChangeExtension(written, ".verbose.json"));
+            }
+            else _captureError = new MxcException("MxcDenialCaptureFailed",
+                $"MXC did not write a denial report: {metadata?.CaptureDenialsError?.Message ?? "it gave no reason"}.", null, _request.Policy);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or Sdk.MxcException)
+        {
+            _captureError = Unreadable(e);
+        }
+    }
+
+    /// <summary>Throws rather than report "no denials" when the report is missing.</summary>
+    public IReadOnlyList<MxcDenial> GetDenials()
+    {
+        if (_request.DenialsPath is null) return Array.Empty<MxcDenial>();
+        if (!HasExited) throw new InvalidOperationException("Denials are available after the contained process has exited.");
+        if (_captureError is not null) throw _captureError;
+        string report;
+        try
+        {
+            using var file = new FileStream(_request.DenialsPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            report = ReadReport(file, _request.Policy);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { throw Unreadable(e); }
+        return _policies.ReadDenials(report);
+    }
+
+    /// <summary>Contained code decides how much is denied, and so how long the report is.</summary>
+    internal static long MaxReport { get; set; } = 16L << 20;
+
+    internal static string ReadReport(Stream file, MxcPolicy policy)
+    {
+        if (file.CanSeek && file.Length > MaxReport) throw TooLarge();
+        using var all = new MemoryStream();
+        var buffer = new byte[64 * 1024];
+        for (int n; (n = file.Read(buffer, 0, buffer.Length)) > 0;)
+        {
+            if (all.Length + n > MaxReport) throw TooLarge();       // it can have grown since
+            all.Write(buffer, 0, n);
+        }
+        all.Position = 0;
+        using var text = new StreamReader(all);
+        return text.ReadToEnd();
+
+        MxcException TooLarge() => new("MxcDenialCaptureFailed",
+            $"The denial report is larger than {MaxReport >> 20} MB and was not read. The contained command was denied too often for a complete list.", null, policy);
+    }
+
+    private MxcException Unreadable(Exception e) => new("MxcDenialCaptureFailed", $"The denial report could not be read: {e.Message}", null, _request.Policy, e);
+
+    /// <summary>Ends the container and returns once it has gone.</summary>
+    public void Dispose()
+    {
+        lock (_lock) if (_disposed) return;
+        Kill();
+        try { WaitForExitAsync().Wait(TimeSpan.FromSeconds(10)); } catch (AggregateException) { }
+        lock (_lock) { if (_disposed) return; _disposed = true; }
+        _process.Dispose();
+    }
+}

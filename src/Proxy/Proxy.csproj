@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Contracts/Contracts.csproj" />
+    <EmbeddedResource Include="data/reserved-commands.txt" LogicalName="reserved-commands.txt" />
+  </ItemGroup>
+</Project>

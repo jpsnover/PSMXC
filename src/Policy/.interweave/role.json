@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "defaults": [
+    {
+      "effort": "high",
+      "harness": "claude",
+      "model": "sonnet"
+    }
+  ],
+  "name": "Policy",
+  "roleId": "2f9e061e-2389-4b2f-b560-caa776ebe062"
+}

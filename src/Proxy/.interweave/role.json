@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "defaults": [
+    {
+      "effort": "high",
+      "harness": "claude",
+      "model": "opus"
+    }
+  ],
+  "name": "Proxy",
+  "roleId": "3c41a11d-705a-487c-bddd-9bd1d092b668"
+}

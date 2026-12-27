@@ -1,0 +1,2 @@
+@{ RootModule = 'Emulated.psm1'; ModuleVersion = '1.0.0'; GUID = '6f0d5a44-3e0b-4b8f-9b43-3d6b5f1c7a10'; CmdletsToExport = @(); AliasesToExport = @(); VariablesToExport = @()
+   FunctionsToExport = 'Write-Streams', 'Write-Steps', 'Remove-Thing', 'Test-Continue', 'Read-Something', 'Get-Login', 'Get-Endless', 'Get-Numbers', 'Add-One', 'Stop-Here', 'Write-Failure', 'Set-Exit', 'Use-Block', 'New-Thing', 'Use-Thing', 'Send-Event', 'Get-Dynamic', 'Get-Shared', 'Get-Drives', 'Get-Class' }

@@ -1,0 +1,5 @@
+TOPIC
+    about_CoolTools
+
+SHORT DESCRIPTION
+    The CoolTools fixture topic.

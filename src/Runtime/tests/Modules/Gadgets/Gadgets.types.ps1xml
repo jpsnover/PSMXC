@@ -1,0 +1,1 @@
+<Types><Type><Name>Gadget</Name><Members><ScriptProperty><Name>Loud</Name><GetScriptBlock>$this.Name.ToUpper()</GetScriptBlock></ScriptProperty></Members></Type></Types>

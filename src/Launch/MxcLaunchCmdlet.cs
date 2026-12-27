@@ -1,0 +1,207 @@
+using System.Collections;
+using System.Management.Automation;
+using Policy = Microsoft.PowerShell.Mxc.MxcPolicy;
+
+namespace Microsoft.PowerShell.Mxc;
+
+/// <summary>A resolved policy with the working directory and filtered environment for one launch.</summary>
+internal sealed record MxcLaunchPlan(Policy Policy, string Hash, string WorkingDirectory, IReadOnlyDictionary<string, string> Environment)
+{
+    public MxcLaunchRequest Request(string commandLine) =>
+        new(Policy, new MxcProcessSpec(commandLine, WorkingDirectory, Environment));
+}
+
+/// <summary>What every launch cmdlet shares: the rules common to all of them in the spec.</summary>
+public abstract class MxcLaunchCmdlet : PSCmdlet
+{
+    /// <summary>Contained working directory; the current file-system location when omitted.</summary>
+    [Parameter]
+    [ValidateNotNullOrEmpty]
+    public string? WorkingDirectory { get; set; }
+
+    /// <summary>Variables to add or override (a null value removes one). The policy's filter still applies.</summary>
+    [Parameter]
+    public IDictionary? Environment { get; set; }
+
+    [Parameter]
+    public SwitchParameter AllowUnenforced { get; set; }
+
+    internal static IMxcPolicyService PolicyService => MxcServices.Get<IMxcPolicyService>();
+
+    private protected static StringComparison PathComparison =>
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    private protected void Fail(string errorId, string message, ErrorCategory category, object? target, Exception? inner = null)
+    {
+        var exception = new InvalidOperationException(message, inner);
+        ThrowTerminatingError(new ErrorRecord(exception, errorId, category, target));
+    }
+
+    private protected void Fail(MxcException exception, Policy? policy) => ThrowTerminatingError(ToErrorRecord(exception, policy));
+
+    internal static ErrorRecord ToErrorRecord(MxcException exception, Policy? policy)
+    {
+        var record = new ErrorRecord(exception, exception.ErrorId, ErrorCategory.SecurityError, (object?)exception.Policy ?? policy);
+        if (exception.Field is { } field && !exception.Message.Contains(field, StringComparison.Ordinal))
+            record.ErrorDetails = new ErrorDetails($"{exception.Message} (policy field: {field})");
+        return record;
+    }
+
+    /// <summary>Resolves the policy, then checks the working directory and filters the environment against it.</summary>
+    private protected MxcLaunchPlan Prepare(object policyArgument)
+    {
+        Policy? policy = null;
+        try
+        {
+            var input = policyArgument is PSObject wrapped && wrapped.BaseObject is not PSCustomObject ? wrapped.BaseObject : policyArgument;
+            policy = PolicyService.Resolve(input, SessionState);
+            var directory = ResolveWorkingDirectory(policy);
+            return new MxcLaunchPlan(policy, PolicyService.GetHash(policy), directory, BuildEnvironment(policy));
+        }
+        catch (MxcException e)
+        {
+            Fail(e, policy);
+            throw; // Unreachable: Fail throws.
+        }
+    }
+
+    private string ResolveWorkingDirectory(Policy policy)
+    {
+        string path;
+        if (WorkingDirectory is null)
+        {
+            var location = SessionState.Path.CurrentLocation;
+            if (location.Provider.ImplementingType != typeof(Microsoft.PowerShell.Commands.FileSystemProvider))
+                Fail("MxcWorkingDirectoryNotFileSystem",
+                    $"The current location '{location.Path}' is not a file-system location. Pass -WorkingDirectory with a path the policy grants.",
+                    ErrorCategory.InvalidOperation, policy);
+            path = location.ProviderPath;
+        }
+        else
+        {
+            path = ResolveFilePath(WorkingDirectory, "WorkingDirectory");
+        }
+        if (!Directory.Exists(path))
+            Fail("MxcWorkingDirectoryNotFound", $"The working directory '{path}' does not exist.", ErrorCategory.ObjectNotFound, path);
+        if (!PolicyService.IsPathGranted(policy, path, write: false))
+            Fail("MxcWorkingDirectoryNotGranted",
+                $"The policy '{policy}' grants no access to '{path}' (filesystem.readonlyPaths, readwritePaths, deniedPaths). " +
+                "Pass -WorkingDirectory with a granted path, or add the location to the policy.",
+                ErrorCategory.PermissionDenied, policy);
+        return path;
+    }
+
+    /// <summary>A full file-system path for a PowerShell path, which need not exist.</summary>
+    private protected string ResolveFilePath(string path, string parameterName)
+    {
+        var full = SessionState.Path.GetUnresolvedProviderPathFromPSPath(path, out ProviderInfo provider, out _);
+        if (provider.ImplementingType != typeof(Microsoft.PowerShell.Commands.FileSystemProvider))
+            Fail("MxcNotAFileSystemPath", $"-{parameterName} '{path}' is not a file-system path.", ErrorCategory.InvalidArgument, path);
+        return Path.GetFullPath(full);
+    }
+
+    private IReadOnlyDictionary<string, string> BuildEnvironment(Policy policy)
+    {
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var environment = new Dictionary<string, string>(comparer);
+        foreach (DictionaryEntry entry in System.Environment.GetEnvironmentVariables())
+        {
+            var name = (string)entry.Key;
+            if (name.Length > 0 && name[0] != '=') environment[name] = (string?)entry.Value ?? "";
+        }
+
+        var requested = new List<string>();
+        if (Environment is not null)
+        {
+            foreach (DictionaryEntry entry in Environment)
+            {
+                var name = LanguagePrimitives.ConvertTo<string>(entry.Key);
+                if (string.IsNullOrEmpty(name) || name.Contains('=') || name.Contains('\0'))
+                    Fail("MxcInvalidEnvironmentName", $"'{name}' is not an environment variable name.", ErrorCategory.InvalidArgument, name);
+                var value = entry.Value is PSObject wrapped ? wrapped.BaseObject : entry.Value;
+                if (value is null) { environment.Remove(name!); continue; }
+                var text = LanguagePrimitives.ConvertTo<string>(value);
+                if (text.Contains('\0'))
+                    Fail("MxcInvalidEnvironmentValue", $"The value of '{name}' contains a NUL character.", ErrorCategory.InvalidArgument, name);
+                environment[name!] = text;
+                requested.Add(name!);
+            }
+        }
+
+        var filtered = PolicyService.FilterEnvironment(policy, environment);
+        foreach (var name in requested.Where(n => !filtered.Keys.Contains(n, comparer)))
+            WriteWarning($"Environment variable '{name}' was not passed: the environment filter of policy '{policy}' removes it.");
+        return filtered;
+    }
+
+    /// <summary>
+    /// The host path of a native executable. A bare "pwsh" is the pwsh MXC can contain. For a backend with its own
+    /// file system (a Linux container on Windows) the name is left for the container to find.
+    /// </summary>
+    private protected string ResolveExecutable(string filePath, Policy policy)
+    {
+        var bare = filePath.IndexOfAny(new[] { '/', '\\' }) < 0;
+        if (bare && (filePath.Equals("pwsh", PathComparison) || (OperatingSystem.IsWindows() && filePath.Equals("pwsh.exe", PathComparison))))
+            return ContainedPwsh(policy);
+        if (OperatingSystem.IsWindows() && ContainedCommandLine.UsesShell(policy)) return filePath;
+
+        string? found = null;
+        if (bare && !WildcardPattern.ContainsWildcardCharacters(filePath))
+            found = (InvokeCommand.GetCommand(filePath, CommandTypes.Application) as ApplicationInfo)?.Path;
+        else if (!bare)
+        {
+            var full = ResolveFilePath(filePath, "FilePath");
+            if (File.Exists(full) && IsExecutable(full)) found = full;
+        }
+        if (found is null)
+            Fail("MxcCommandNotFound", $"'{filePath}' is not an executable file that can be found.", ErrorCategory.ObjectNotFound, filePath);
+        if (Path.GetFileNameWithoutExtension(found!).Equals("pwsh", PathComparison)) RequireUiForPwsh(policy);
+        return found!;
+    }
+
+    // Linux reports a missing or non-executable program only as exit code 127 or 126, so both are checked first.
+    private static bool IsExecutable(string path) =>
+        OperatingSystem.IsWindows() ||
+        (File.GetUnixFileMode(path) & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0;
+
+    /// <summary>pwsh cannot start without UI access where MXC enforces it (design D2); never loosen the policy.</summary>
+    private void RequireUiForPwsh(Policy policy)
+    {
+        var enforced = OperatingSystem.IsMacOS() || (OperatingSystem.IsWindows() && !ContainedCommandLine.UsesShell(policy));
+        if (policy.UiDisable && enforced)
+            Fail(new MxcException("MxcUiDisabledBlocksPwsh",
+                $"pwsh cannot start under policy '{policy}' because ui.disable is true. Allow UI (Set-MxcUiRule -AllowUi, or New-MxcPolicy -ForPowerShell).",
+                "ui.disable", policy), policy);
+    }
+
+    private protected string ContainedPwsh(Policy policy)
+    {
+        RequireUiForPwsh(policy);
+        try { return MxcServices.Get<IMxcLauncher>().ResolveContainedPwsh(); }
+        catch (MxcException e)
+        {
+            Fail(e, policy);
+            throw;
+        }
+    }
+
+    /// <summary>What every request says for the launcher's audit record. The launcher calls AuditFailed on this thread.</summary>
+    private protected MxcLaunchRequest Audited(MxcLaunchRequest request, string kind, string executable) =>
+        request with { Kind = kind, Executable = executable, AllowUnenforced = AllowUnenforced, AuditFailed = WriteVerbose };
+
+    /// <summary>Starts through the launcher only; there is no uncontained path.</summary>
+    private protected IMxcProcess Launch(string kind, MxcLaunchPlan plan, MxcLaunchRequest request, string executable)
+    {
+        IMxcProcess? process = null;
+        try
+        {
+            process = MxcServices.Get<IMxcLauncher>().Start(Audited(request, kind, executable));
+        }
+        catch (MxcException e) { Fail(e, plan.Policy); }
+        catch (Exception e) when (e is not PipelineStoppedException)
+        {
+            Fail("MxcLaunchFailed", $"The contained launch failed: {e.Message}", ErrorCategory.OpenError, plan.Policy, e);
+        }
+        return process!;
+    }
+}

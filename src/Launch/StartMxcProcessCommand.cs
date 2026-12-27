@@ -1,0 +1,261 @@
+using System.Management.Automation;
+using Policy = Microsoft.PowerShell.Mxc.MxcPolicy;
+
+namespace Microsoft.PowerShell.Mxc;
+
+/// <summary>What Start-MxcProcess -PassThru returns: the members of Process that make sense across the boundary.</summary>
+public sealed class MxcProcessHandle
+{
+    private readonly IMxcProcess _process;
+    private readonly Task<int> _completion;
+    private readonly MxcDenialCapture? _capture;
+
+    internal MxcProcessHandle(IMxcProcess process, Task<int> completion, MxcDenialCapture? capture, MxcLaunchPlan plan, string fileName)
+    {
+        _process = process;
+        _completion = completion;
+        _capture = capture;
+        Id = process.Id;
+        FileName = fileName;
+        PolicyName = plan.Policy.Name;
+        PolicyHash = plan.Hash;
+    }
+
+    public int Id { get; }
+    public string FileName { get; }
+    public string? PolicyName { get; }
+    public string PolicyHash { get; }
+    /// <summary>True once the process has ended and its redirected output is written.</summary>
+    public bool HasExited => _completion.IsCompleted;
+    public int? ExitCode => _completion.IsCompletedSuccessfully ? _completion.Result : null;
+    /// <summary>The run's denials, when -MxcDenialVariable was given. Throws if MXC recorded no report.</summary>
+    public IReadOnlyList<MxcDenial> GetDenials() =>
+        _capture?.Failure is { } failure ? throw failure : _capture?.Denials ?? (IReadOnlyList<MxcDenial>)Array.Empty<MxcDenial>();
+
+    public void WaitForExit() => _completion.GetAwaiter().GetResult();
+    public bool WaitForExit(int milliseconds) => Task.WaitAny(new Task[] { _completion }, milliseconds) == 0;
+
+    /// <summary>Kills the whole contained tree.</summary>
+    public void Kill()
+    {
+        if (!_completion.IsCompleted) _process.Kill();
+    }
+
+    public override string ToString() => $"{Path.GetFileName(FileName)} ({Id})";
+}
+
+[Cmdlet(VerbsLifecycle.Start, "MxcProcess", SupportsShouldProcess = true)]
+[OutputType(typeof(MxcProcessHandle))]
+public sealed class StartMxcProcessCommand : MxcDenialVariableCmdlet
+{
+    private IMxcProcess? _waiting;
+    private volatile bool _stopping;
+
+    [Parameter(Mandatory = true)]
+    [ValidateNotNull]
+    public object MxcPolicy { get; set; } = null!;
+
+    [Parameter(Mandatory = true, Position = 0)]
+    [Alias("Path", "PSPath")]
+    [ValidateNotNullOrEmpty]
+    public string FilePath { get; set; } = "";
+
+    /// <summary>Each element is exactly one argument of the program; nothing needs quoting by the caller.</summary>
+    [Parameter(Position = 1)]
+    [Alias("Args")]
+    [AllowEmptyString]
+    [AllowEmptyCollection]
+    public string[]? ArgumentList { get; set; }
+
+    [Parameter]
+    public SwitchParameter Wait { get; set; }
+
+    [Parameter]
+    public SwitchParameter PassThru { get; set; }
+
+    /// <summary>Accepted for Start-Process compatibility: a contained process always uses the caller's console.</summary>
+    [Parameter]
+    [Alias("nnw")]
+    public SwitchParameter NoNewWindow { get; set; }
+
+    [Parameter]
+    [Alias("RSI")]
+    [ValidateNotNullOrEmpty]
+    public string? RedirectStandardInput { get; set; }
+
+    [Parameter]
+    [Alias("RSO")]
+    [ValidateNotNullOrEmpty]
+    public string? RedirectStandardOutput { get; set; }
+
+    [Parameter]
+    [Alias("RSE")]
+    [ValidateNotNullOrEmpty]
+    public string? RedirectStandardError { get; set; }
+
+    [Parameter]
+    public string? Verb { get; set; }
+
+    [Parameter]
+    public object? Credential { get; set; }
+
+    protected override void EndProcessing()
+    {
+        foreach (var name in new[] { nameof(Verb), nameof(Credential) })
+        {
+            if (MyInvocation.BoundParameters.ContainsKey(name))
+                Fail("MxcUnsupportedParameter",
+                    $"-{name} cannot be used with a contained process: ShellExecute and alternate credentials bypass the MXC launch path.",
+                    ErrorCategory.InvalidArgument, name);
+        }
+        // Without either, nobody could tell "nothing was denied" from "the run has not ended" or a lost report.
+        if (MxcDenialVariable is not null && !Wait && !PassThru)
+            Fail("MxcDenialVariableNeedsWait", "-MxcDenialVariable needs -Wait or -PassThru to show when the denials are in.",
+                ErrorCategory.InvalidArgument, MxcDenialVariable);
+
+        var plan = Prepare(MxcPolicy);
+        var executable = ResolveExecutable(FilePath, plan.Policy);
+        string commandLine = "";
+        try { commandLine = ContainedCommandLine.Build(plan.Policy, executable, ArgumentList ?? Array.Empty<string>()); }
+        catch (MxcException e) { Fail(e, plan.Policy); }
+
+        var input = RedirectPath(RedirectStandardInput, nameof(RedirectStandardInput), plan.Policy);
+        var output = RedirectPath(RedirectStandardOutput, nameof(RedirectStandardOutput), plan.Policy);
+        var error = RedirectPath(RedirectStandardError, nameof(RedirectStandardError), plan.Policy);
+        RequireDistinct(input, output, error);
+
+        if (!ShouldProcess($"{executable} (MXC policy {plan.Policy})", "Start contained process")) return;
+
+        var redirected = input is not null || output is not null || error is not null;
+        var streams = new Stream?[3];
+        MxcDenialCapture? capture = null;
+        IMxcProcess? process = null;
+        try
+        {
+            // The files are opened by the host before the launch, so the contained process cannot redirect them.
+            streams[0] = Open(input, FileMode.Open, FileAccess.Read);
+            streams[1] = Open(output, FileMode.Create, FileAccess.Write);
+            streams[2] = Open(error, FileMode.Create, FileAccess.Write);
+            capture = CreateDenialCapture(plan.Policy);
+            var request = plan.Request(commandLine) with { InheritConsole = !redirected, DenialsPath = capture?.FilePath };
+            process = Launch("Process", plan, request, executable);
+        }
+        finally
+        {
+            if (process is null)
+            {
+                foreach (var stream in streams) stream?.Dispose();
+                capture?.Collect(null);
+            }
+        }
+
+        var completion = RunAsync(process, redirected, streams, capture);
+        if (PassThru) WriteObject(new MxcProcessHandle(process, completion, capture, plan, executable));
+        if (!Wait) return;
+
+        _waiting = process;
+        if (_stopping) process.Kill();
+        try { completion.GetAwaiter().GetResult(); }
+        catch (Exception e) when (e is IOException or MxcException)
+        {
+            WriteError(new ErrorRecord(e, "MxcProcessFailed", ErrorCategory.OperationStopped, plan.Policy));
+        }
+        if (capture?.Failure is { } failure) WriteError(ToErrorRecord(failure, plan.Policy));
+    }
+
+    protected override void StopProcessing()
+    {
+        _stopping = true;
+        _waiting?.Kill();
+    }
+
+    /// <summary>Feeds and drains the pipes, then releases everything. Runs on after the cmdlet without -Wait.</summary>
+    private static async Task<int> RunAsync(IMxcProcess process, bool redirected, Stream?[] files, MxcDenialCapture? capture)
+    {
+        try
+        {
+            var drains = new List<Task>();
+            Task feed = Task.CompletedTask;
+            if (redirected)
+            {
+                feed = Task.Run(() => FeedAsync(files[0], process.StandardInput));
+                drains.Add(Task.Run(() => DrainAsync(process.StandardOutput, files[1], Console.OpenStandardOutput)));
+                drains.Add(Task.Run(() => DrainAsync(process.StandardError, files[2], Console.OpenStandardError)));
+            }
+            var exitCode = await process.WaitForExitAsync().ConfigureAwait(false);
+            await Task.WhenAll(drains).ConfigureAwait(false);
+            // A child that never read its input leaves the feeder blocked; closing the pipe releases it.
+            if (!feed.IsCompleted) await Task.WhenAny(feed, Task.Delay(1000)).ConfigureAwait(false);
+            capture?.Collect(process);
+            return exitCode;
+        }
+        finally
+        {
+            foreach (var file in files) file?.Dispose();
+            capture?.Collect(process);
+            process.Dispose();
+        }
+    }
+
+    private static async Task FeedAsync(Stream? source, Stream? pipe)
+    {
+        if (pipe is null) return;
+        try
+        {
+            if (source is not null) await source.CopyToAsync(pipe).ConfigureAwait(false);
+            pipe.Dispose();
+        }
+        catch (Exception e) when (e is IOException or ObjectDisposedException) { /* The child stopped reading. */ }
+    }
+
+    private static async Task DrainAsync(Stream? pipe, Stream? file, Func<Stream> console)
+    {
+        if (pipe is null) return;
+        var target = file ?? console();
+        var buffer = new byte[8192];
+        int read;
+        while ((read = await pipe.ReadAsync(buffer).ConfigureAwait(false)) > 0)
+        {
+            await target.WriteAsync(buffer.AsMemory(0, read)).ConfigureAwait(false);
+            await target.FlushAsync().ConfigureAwait(false);
+        }
+    }
+
+    private Stream? Open(string? path, FileMode mode, FileAccess access)
+    {
+        if (path is null) return null;
+        try { return new FileStream(path, mode, access, FileShare.Read); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Fail("MxcRedirectFailed", e.Message, ErrorCategory.OpenError, path, e);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// A link in a folder the container can write could point the host's read or write anywhere, so it is refused.
+    /// </summary>
+    private string? RedirectPath(string? path, string parameterName, Policy policy)
+    {
+        if (path is null) return null;
+        var full = ResolveFilePath(path, parameterName);
+        for (var current = full; current is not null; current = Path.GetDirectoryName(current))
+        {
+            var parent = Path.GetDirectoryName(current);
+            if (parent is not null && new FileInfo(current).LinkTarget is not null && PolicyService.IsPathGranted(policy, parent, write: true))
+                Fail("MxcRedirectThroughLink",
+                    $"-{parameterName} '{full}' goes through the link '{current}', which the contained process could have created.",
+                    ErrorCategory.SecurityError, policy);
+        }
+        return full;
+    }
+
+    private void RequireDistinct(string? input, string? output, string? error)
+    {
+        var comparison = PathComparison;
+        if ((input is not null && (input.Equals(output, comparison) || input.Equals(error, comparison))) ||
+            (output is not null && output.Equals(error, comparison)))
+            Fail("MxcDuplicateRedirect", "Standard input, output and error must be redirected to different files.",
+                ErrorCategory.InvalidArgument, output ?? input);
+    }
+}

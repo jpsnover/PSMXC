@@ -1,0 +1,338 @@
+# Design
+
+Status: foundation in place. The spec is the requirement; this file records verified facts, decisions and seams.
+
+## Verified on this machine (Windows 11 26H1 28000.3784, ARM64, MXC SDK 1.3.0, 2026-12-27)
+
+- `wxc-exec --probe` reports native process containers, deny paths, denial capture and isolation sessions.
+- An unpackaged `pwsh` 7.7.1 runs in a process container with `ui.disable: false`. Reads and writes outside the
+  grants and outbound TCP are denied. One warm run took 578 ms end to end; the first took 6.7 s. Two samples only.
+- `pwsh -s` in a container answers a PSRP `Close` with `CloseAck` over redirected stdio through `wxc-exec`.
+- With `ui.disable: true`, `pwsh` dies with STATUS_DLL_INIT_FAILED (0xC0000142).
+- A process container can't read `HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WSMAN`. `Exit-PSSession` checks that key
+  first, so it fails in a container, and so does a typed `exit`, which runs it. Other remoting cmdlets with the same check
+  probably fail there too (not tested). Found by Launch; Linux has no such check.
+- MXC refuses an MSIX-packaged `pwsh` ("Packaged apps cannot be launched inside a sandboxed container").
+
+## Platforms
+
+| | Windows | Linux | macOS |
+| --- | --- | --- | --- |
+| `process` resolves to | `processcontainer` | `bubblewrap` | `seatbelt` |
+| Executor | `wxc-exec.exe` | `lxc-exec` | `mxc-exec-mac` |
+| Network rules (CIDR/port) | yes | yes; needs slirp4netns, iptables and more. Plain deny needs nothing | rejected; default allow or deny only |
+| Ingress allow | yes | rejected | partly |
+| `ui` | enforced | no UI policy; see D19 | enforced |
+| A grant under a denied folder | accessible: the most specific rule wins | the same | denied: MXC's docs say denies win (not run) |
+| Denial capture | yes | not described: treat as unavailable | `1.1.0-alpha` only |
+| Environment | block needs SYSTEMROOT and LOCALAPPDATA | host never inherited; our block must supply PATH and HOME | host never inherited |
+| Readable without a grant | system files | `/usr/bin`, `/usr/lib*`, `/usr/share`, `/etc`, `/bin`, `/lib*`; not `/opt` or `$HOME` | system folders |
+
+The Linux and macOS columns come from MXC's backend docs (partly through a summary); confirm a cell by running it
+before relying on it. `cwd` on Linux must be under the baseline or a granted path, and paths with `..` are rejected.
+
+Found by Runtime while building t/9 and t/23 (their tests are the evidence):
+
+- `Microsoft.Mxc.Sdk` 1.3.0 loads in `pwsh` 7.7.1 on Windows and Linux, takes our JSON unchanged, names the bad field,
+  and left no process behind when the host was killed.
+- Bubblewrap runs `process.commandLine` through `sh -c`. A missing program or an unusable `cwd` is not refused there:
+  the container starts and exits with 127 or 1.
+- `pwsh -s` answers PSRP in a bubblewrap container too.
+
+Found by Policy while building t/8:
+
+- Bubblewrap refuses to start when a grant names a missing path; the Windows process container accepts it.
+- On Bubblewrap, a deny for a missing path under a read-write grant leaves an empty folder on the host.
+
+## Decisions
+
+- **D0 Cross-platform.** The spec leaves non-Windows backends open; the human requires them. Every component works on
+  Windows and Linux with tests on both, and has a macOS path that is unit-tested but not run. Learning mode reports
+  itself unavailable on Linux, as the spec allows. The proxy cache and policy store use LOCALAPPDATA on Windows,
+  `$XDG_CACHE_HOME` and `$XDG_CONFIG_HOME` (or their defaults) on Linux, and `~/Library` on macOS.
+- **D1 Contained pwsh.** `ResolveContainedPwsh()` tries `$env:MXC_PWSH_PATH`, then `$PSHOME` when it is not under
+  WindowsApps, then an unpackaged install under Program Files. Otherwise it fails with an actionable error.
+  `-ForPowerShell` grants read on *that* folder, not blindly on the host's `$PSHOME`.
+- **D2 UI.** `-ForPowerShell` and `-ForModule` set `ui.disable` to false and keep clipboard `none` and injection
+  false. This deviates from the spec's JSON example, which cannot start `pwsh`. Launching `pwsh` under a policy with
+  `ui.disable: true` fails before launch, naming `ui.disable`; we never silently loosen a policy.
+- **D3 Session key.** Sessions are shared per (policy hash, LanguageMode, EndpointLanguageMode), not per policy
+  alone, because one session cannot hold two modes.
+  `AllowUnenforced` and `NoHostPrompt` are part of the key too, so nobody is handed a session looser than they asked for.
+- **D4 Validation.** The .NET SDK has no typed validator for a create-and-run request. `Test-MxcPolicy` uses
+  our own per-backend table, plus the executor's `--dry-run` and `--probe <config>` when it is present (D21).
+- **D5 Merge.** Intersect: a grant survives where both policies grant it (the narrower path wins; read-write with
+  read-only gives read-only); denies are the union; a grant that
+  sits under the other side's deny is dropped, because the most specific rule wins and it would reopen the folder;
+  egress keeps the CIDR/port/protocol overlap; booleans take the
+  stricter value. Union: grants are the union, and denies are still the union, with the same rule for grants
+  under the other side's deny, so a merge never weakens a deny.
+  A proxy (`runtimeConfig.networkProxy`) on one side only: a union keeps it. An intersection keeps it when the other
+  side has no limit on egress (default allow, no denies); otherwise the result has no proxy and no egress, because
+  the proxy can't carry the other side's limits and dropping it alone could open direct egress. Two different
+  proxies are refused (`MxcMergeConflict`).
+  `processContainer.filesystem.enumeratePaths`: neither mode keeps a path the other side denies.
+  In a real Windows process container, an enumerate rule covers subfolders; one below a deny still lists names there
+  (not contents), while a deny below it or on the same folder wins.
+- **D6 Phase 0 names.** Cmdlets that phase 1 adds as parameters ship now as `Import-MxcModule`, `Start-MxcProcess`,
+  `Start-MxcJob`, `Invoke-MxcCommand`, `New-MxcSession`, `Enter-MxcSession` and `Invoke-MxcNative`.
+- **D7 Pulled forward.** The spec's phase 0 exit test needs the warm pool and `ProxiesAndPureFilters`, which it
+  lists under phase 2. We build both, and object affinity, in phase 0. Pure-filter fusion through token passing is
+  attempted only when neighbours resolve with certainty; `Invoke-MxcPipeline` covers the rest.
+- **D8 Engine-only examples.** Example 4 uses `Invoke-MxcNative` and `Start-MxcJob`. Example 6 (machine policy) is
+  honoured by `Import-MxcModule`; plain `Import-Module` and auto-loading can only be caught in phase 1.
+- **D9 Sidecar safety.** `Import-MxcModule` refuses a permissive policy. Permissive exists only on
+  `MxcLaunchRequest`, set by `Invoke-MxcLearning -Permissive -Force`.
+- **D10 Language modes.** `pwsh -s` offers no hook for the initial session state. The bootstrap opens the module's
+  runspace with its LanguageMode, then runs `Import-Module` in that open runspace, behind an endpoint that accepts only
+  structured stages. Never use `InitialSessionState.ImportPSModule`: on 7.7.1 it runs the module in FullLanguage even
+  when the session state says ConstrainedLanguage (found by Tests, t/13#2).
+- **D11 Plain runspaces.** `Start-MxcJob`, `Invoke-MxcCommand`, `Enter-MxcSession` and `Invoke-MxcLearning` run the
+  user's own script, so they use `IMxcRemotingService`: ordinary PSRP to a FullLanguage `pwsh`, bounded by MXC alone.
+  `Enter-MxcSession` takes `-MxcPolicy` only. A `New-MxcSession` session accepts structured stages, not typed script.
+- **D12 Proxy binding.** Proxy files hold no session id. `Import-MxcModule` calls `MxcProxyModules.Bind` on the loaded
+  module; `MxcProxyInvoker` calls `Find` with `$PSCmdlet.MyInvocation.MyCommand.Module` and throws if there is none.
+- **D13 Machine policy.** `ModuleContainment` resolves policies with `ResolveMachine`, so a user's own `Untrusted`
+  cannot stand in for the machine's.
+- **D14 Script blocks.** The host sends a script block only as `MxcScriptBlock`: text plus variables by value, with
+  `$using:x` rewritten to `$x`. Host values are never written into the text. It runs in EndpointLanguageMode.
+- **D15 Launching.** The launcher uses the .NET SDK, not the executor. Every command line is built with
+  `MxcCommandLine.Join`, because the parser differs per OS. The caller checks that the program exists and the working
+  directory is granted before launching, since Linux would report either only as an exit code.
+- **D16 Overlapping calls.** See `IMxcSession.Invoke`. An unfused `A | B` overlaps two invocations, so neither may
+  wait on the other, in either order.
+- **D17 Type and format entries.** A contained module may not change how the host sees types it does not own. Script
+  modules only name their types, so ownership is judged from the host's side. Proxy drops an entry, with a warning, when
+  its type name (after any `Deserialized.` prefix) is in `System.*`, `Microsoft.PowerShell.*` or
+  `Microsoft.Management.*`, or resolves to a type in the host. That check runs at import as well as at generation,
+  because a cached proxy can meet a different host. At import, an entry for a type name that already has type or format
+  data from another source is dropped too.
+- **D18 Reserved command names.** `Import-MxcModule` refuses a module whose exported commands or aliases, after
+  `-Prefix`, include a name the host calls by itself (`prompt`, `TabExpansion`, `TabExpansion2`,
+  `PSConsoleHostReadLine`, `Out-Default` and the like) or the name of a command or alias built into PowerShell. A proxy
+  is a function, and functions win over cmdlets, so a hostile module could otherwise take over `Get-Credential`. The
+  error names the commands and suggests `-Prefix`. This is stricter than an in-process import.
+- **D19 UI on Linux.** Bubblewrap has no UI policy, but a container without a display socket has no display, clipboard
+  or input to reach. When the policy restricts any `ui` field and a broad grant such as `/tmp` covers a display socket
+  folder that exists (`/tmp/.X11-unix`, `/run/user`, `$XDG_RUNTIME_DIR`, `/mnt/wslg`), the request sent to MXC also
+  denies that folder. A policy that grants such a folder, or a path inside it, by name gets a `ui.*` gap instead. The
+  added denies depend on the machine, so they are not part of `GetHash`. Known limit: a display server that first
+  starts while a container with `/tmp` granted is running is not covered.
+- **D20 Container-side assembly.** The bootstrap loads it from disk, never from bytes sent over PSRP, because a byte load
+  skips application control in the container. `-ForPowerShell` grants read on the folder that holds it, which contains
+  only what the container needs (`<module>/container`). The grant is added only when the folder exists, because of the
+  Bubblewrap rule above. A policy without that grant is refused before launch, naming the path.
+- **D21 Validation without the executor.** The module does not ship the MXC executor, and SDK 1.3.0 has no call that
+  names the bad field on every OS. `Test-MxcPolicy` always runs our own checks, adds the executor's when it finds one,
+  and says plainly when MXC itself has not checked the policy. MXC still refuses a bad policy at launch.
+- **D22 Fusion without argument tokens.** The spec's phase 0 fallback passes bound arguments downstream in a token.
+  Instead, proxies share them in the host, because a parameter binder could reject the token or hand it to the user's
+  code. A run fuses only if every proxy in it confirms its place; otherwise all of them run unfused. A marker without
+  data may pass between confirmed proxies only. One planner serves both the invoker and `Trace-MxcFusion`.
+- **D23 Port ranges.** A policy with `endPort` is refused, naming the field. The spec has single ports only, and
+  refusing is safer than dropping part of a rule. Revisit if someone needs it.
+- **D24 `$?` after a fused run.** An error from any stage makes `$?` false, as in an unfused pipeline; otherwise fusion
+  would change `A | B && C`. `$PSCmdlet.WriteError` while `$ErrorActionPreference` is `Ignore` in the function's scope
+  makes `$?` false and writes nothing to the stream, `$Error` or `-ErrorVariable`. A proxy does this from its `clean`
+  block, because the engine reads the preference once, at the function's first error: written earlier it would hide real
+  errors, and later it would be shown. A bound `-ErrorAction` overrides the preference, so a run needs one proxy without
+  it, or with `Ignore`, unless every earlier command has `Stop`; otherwise the run is shortened or not fused.
+- **D25 Redirected streams.** A proxy whose error or message streams are redirected does not join a fused run, even as
+  its last stage, because earlier stages' records would be redirected too.
+- **D26 Import target missed.** The spec's target for a cache-hit import is within 20% of a script module. Proxy measured
+  1.80 times on Linux for 100 small functions, warm (2.56 ms against 1.42 ms). We keep the checks (module hash, cached files, policy) rather than drop them for speed. The test enforces at
+  most 3 ms over the script module on Linux and 4 ms on Windows instead, and every run prints the times and the ratio
+  against the 20% target. Windows had 3 ms too until the checks of D34 (trusted folders, links in the cache) were added.
+  With them it takes 2.5 to 3.4 ms on a shared machine, after tuning that brought it down from 5.4 to 6.1 ms.
+  The limit is for that 100-function test module only. The extra time grows with the module: 1.4 to 1.8 ms for 100
+  functions, 2.9 to 3.3 ms for 500, and hashing alone takes 1.9 ms for 10 MB of script and 5.7 ms for 50 MB (Linux).
+  The ratio at 500 functions (1.17 to 1.20) does not show the target is met: the script module itself was unexpectedly
+  slow at that size (16 to 19 ms), for a reason we have not found.
+- **D28 `$?` after a module's own errors.** In process, only an error the command itself writes with
+  `$PSCmdlet.WriteError` makes `$?` false. After `Write-Error`, or an error from a command it calls, `$?` stays true. The
+  error record alone doesn't tell the host which happened, so the container reports it in `IMxcInvocation.Succeeded`.
+  Null means unknown (a call that was stopped, or ended by `exit` or `break`), and any error then counts as a failure: a
+  false failure skips `&& next`, a false success runs it.
+  With a bound `-ErrorAction SilentlyContinue` the proxy holds back its latest error until the container has answered,
+  then writes it so that `$?` comes out right; nothing is visible to delay. Known differences: `$?` stays false after an
+  error when another `-ErrorAction` than `SilentlyContinue` or `Ignore` is bound, when the caller's preference is unusual
+  (such as `Inquire`), or when a later command stops the pipeline before the answer. `$?` stays true when the container
+  reports a failure without an error record and every command that could report it has such an `-ErrorAction` bound.
+  While a silent command runs, its latest error isn't in `$Error` or `-ErrorVariable` yet. In unfused `A | B`, when A
+  ends with a terminating error, output of B that is still on its way is lost: B gets no further turn to write it.
+  In unfused `A -ErrorAction SilentlyContinue | B`, A's last error can come after an error of B in `$Error`. Fused runs
+  keep the order.
+- **D29 `SilentlyContinue` in the state envelope.** When the caller's `$ErrorActionPreference` is `SilentlyContinue`, the
+  envelope carries `Continue`. Otherwise the container sends no error record, and the host's `$Error` stays empty. The
+  host does the silencing. Other values travel unchanged. Known difference: module code that reads the variable sees
+  `Continue`.
+- **D30 Network shares on Windows.** The process container applies file rules by name, so a share of this machine is a
+  second name for a local folder: a deny written with it does nothing, and a grant written with it gets around local
+  deny and read-only rules (seen with real MXC). A share or mapped drive that names this machine is refused. Any other
+  can still be this machine under an alias or a DFS name, so a deny on it, or beside a grant on it, is reported as not
+  enforced, and so is a path whose links can't be resolved. A read-only rule beside a read-write grant on a share gets a
+  warning, not a gap: every policy that runs `pwsh` has read-only rules, and needing `-AllowUnenforced` for each
+  file-server policy would teach people to waive every other gap too.
+- **D31 Leaving an entered session.** On Windows, `Enter-MxcSession` defines its own `Exit-PSSession` in the session, which
+  calls `$Host.PopRunspace()`. As in ordinary remoting, contained code can redefine it and refuse to let the user leave;
+  closing the window still ends the container. The container ends on exit because of the engine's non-public
+  `ShouldCloseOnPop`; if a later PowerShell drops it, the user is warned that the session keeps running.
+- **D32 Terminal control codes.** Contained text could otherwise erase the origin label of a prompt (reproduced in a real
+  container) or drive the terminal. Prompt captions, messages, field names, choices and help lose every control character.
+  Text for the host's other output, including warnings and progress, keeps line breaks, tabs and colour codes only. A key
+  press is asked for under a visible label like any other prompt. Known limit: output objects and error records are data
+  and are not changed, so a control code in them reaches the terminal when they are shown, as when printing an untrusted
+  file. Some terminals then let it write the clipboard, even under `ui.clipboard: none`. The same goes for what
+  `-WarningVariable` and `-InformationVariable` collect.
+  Prompt texts are also cut (caption 200 characters, message 1,000, names 100, at most 50 fields or choices), colours are
+  reset before a prompt, and other contained output waits until the prompt is answered.
+  The one implementation is `MxcTerminalText` in Contracts; every component that shows contained text uses it.
+- **D33 Engine internals.** Avoid them. One is acceptable only when losing it is harmless and visible, with a test that
+  fails if it goes: `ShouldCloseOnPop` (D31), and `PreserveInvocationInfoOnce` in the container, which keeps
+  `FullyQualifiedErrorId` free of our server command's name.
+- **D34 A deny protects files, not the name.** Tested with MXC 1.3.0 in real containers on Windows and Linux: with `home`
+  read-write and `home/a/b` denied, the container can't write `home/a/b`, but it can rename `home/a` and make a new
+  `home/a/b`. The original files stay safe; a host program that uses the path finds the container's. So a folder whose
+  files the host trusts must have no writable folder above it, and a deny doesn't help.
+  These are the proxy cache, the policy stores, this module's own folder, PowerShell's own folder (`$PSHOME`), the
+  `pwsh` that containers start, and the MXC executor. The executor is taken from `MXC_EXEC_PATH` or beside the module,
+  never from `PATH`. On Linux MXC itself runs `bwrap` from `PATH`, on the host (reproduced with a fake one), and also
+  `slirp4netns`, `ip`, `iptables`, `ip6tables`, their `-restore` forms, `nsenter`, `unshare`, `sh` and `sleep`. So the
+  `PATH` folders up to the last one of these that is found count as trusted too, and all of `PATH` when one is missing. A
+  test logs a real launch and fails when MXC looks up a program that isn't on the list. What MXC runs on macOS is unknown. Components register all of them in
+  `MxcHostFolders`. The launcher and `Import-MxcModule` refuse a policy that fails
+  `FindWritableHostFolder` (`MxcHostFolderWritable`); `-AllowUnenforced` doesn't lift it. For other paths
+  `Test-MxcPolicy` warns.
+  What a container can rename: any folder between a read-write grant and such a rule, and a read-write grant inside
+  another (on Linux because D41 no longer mounts it). Not the granted folder itself, nor the denied or read-only one. A read-write grant on a network
+  share that could be this machine under an alias gets a warning, not a refusal, for the reason in D30.
+  Other code the user's shell runs, namely the folders in `PSModulePath` and `PATH`, the profile files and the per-user `powershell.config.json`, gets a warning from
+  `Test-MxcPolicy` and no refusal: writing there can be the purpose of a container, such as one that installs modules.
+  The policy store and the proxy cache are not read through links inside them, because the target could be writable. A
+  link to the whole folder is fine; the check follows it. Hard links are not detected; a container
+  can make one to these files only if it already has access to them.
+- **D35 Machine rules that need a signature, off Windows.** Signatures can't be checked there, so a module counts as
+  unsigned. When a containing rule is passed over only because of `Signed: true` or `Publisher`, a later containing rule
+  may still decide. If instead an exempting rule or no rule would, and `AllowUserOverride` is false, the import is
+  refused (`MxcMachinePolicyUnverifiable`). An exempting rule never matches on a signature condition there.
+- **D36 Received size.** `MxcOutputTooLarge` ends a container whose unfinished objects pass 200 MB, or a session that holds
+  more than 512 MB nobody has read. So that a slow reader doesn't lose its session, the container also waits for the
+  reader by bytes, not only by record count (t/22). The 512 MB limit stays, because a hostile container won't wait.
+- **D37 State sync, differences from the spec.** `-StateSync None` still sends the preferences: without them
+  `$WhatIfPreference = $true` would be ignored and the command would really run. The location is compared at each call
+  instead of with `LocationChangedAction`. The `-Eager` modifier isn't in phase 0. A location that comes back is applied
+  only when it is an existing folder on this machine; a network or device path isn't even looked up, because that would
+  connect to a server of the container's choice as the user. Known limit: a container that is still running could swap a
+  folder for a link between that check and the change of location.
+- **D38 The caller's variables.** Script that runs in the caller's session state (`InvokeScript(SessionState, …)`) must not
+  declare anything, not even with `param()`: it runs in the caller's own scope, so a parameter overwrites the caller's
+  variable of that name, or fails when the caller is a function that has one. Use `$args`.
+- **D39 Path lookups on Windows.** A path that opens under exactly the name written has no link in it and is not walked
+  folder by folder. Known limit, untested: a volume mounted on a folder keeps the folder's name, so a rule written for
+  its drive letter doesn't match it.
+- **D40 Object affinity, differences from the spec.** No hidden id property is added: both sides count the objects, and the
+  host keeps the number beside its copy. A copy the user changed is sent as it is and not exchanged for the live object,
+  so the change is not lost. An object inside a property or a hashtable argument goes back as a copy.
+- **D41 Links a container can leave behind.** A container can put a link below a folder it may write, and MXC follows it
+  at the next launch (reproduced on Linux: it opened a folder the policy never named). So a launch is refused when a rule's
+  path goes through a link that lies in a folder the same policy makes writable; the user can write the real path
+  instead. A read-write grant that only repeats a wider one is not sent to MXC. `-AllowUnenforced` lifts neither.
+  Known limits, because MXC opens the paths itself: a container that is still running can swap a folder for a link
+  between our check and MXC's mount, and a link left by a container of another policy isn't recognised. Don't give one
+  policy a rule below a folder that another policy's container may write.
+  On Windows a junction can also name a volume (`\??\Volume{...}\folder`), and Windows follows it. .NET's `LinkTarget` drops
+  the prefix, so such a target looks like a relative path: read the link itself before deciding anything by it. Windows
+  doesn't follow a junction to a network device; only a symbolic link, which needs a privilege, can lead to a server.
+- **D42 Disks that ignore case on Linux** (Windows drives in WSL, folded ext4). MXC applies a rule to one spelling only, so a
+  deny, or a read-only rule inside a read-write grant, is reported there as not enforced and the launch is refused
+  without `-AllowUnenforced`. The trusted folder check ignores case on Linux whatever the disk.
+- **D43 A policy file the container can rewrite.** Used by path, a user's own policy file or sidecar in a folder the policy
+  makes writable gives a warning at every launch: keeping it in the repository it is for is common. For a machine
+  policy it is refused. A policy object doesn't remember its file: `Import-MxcPolicy` warns when it reads the file, but a
+  grant added to the object afterwards gives no warning.
+- **D44 Events of a contained module, differences from in-process.** An event the module leaves in its queue is raised again
+  in the caller's runspace, in its place among the output; one raised between calls comes with the next call.
+  - Sender, data and arguments are copies, and `SourceEventArgs` is empty.
+  - Each side keeps its own queue: removing an event on one side, after it was sent, doesn't remove it on the other. The
+    module's queue keeps the newest 10,000.
+  - More than 1,000 events without output or the end of a command in between: the oldest are lost, with a warning.
+  - An event still on its way when its call is stopped is lost, without a warning.
+  - `PowerShell.Exiting` actions inside a container don't run, because the container is killed.
+  - A container can't raise `PowerShell.*` events, nor one named like a subscription to an object of the user's session.
+    A session may leave at most 10,000 events or 64 MB in a runspace's queue. What is dropped gives a warning.
+- **D45 Unfused pipelines and `-PipelineVariable`** (t/69). A session runs one command at a time. In unfused `A | B` in one
+  session, B gets its turn only when A ends, calls the host or has written 1,000 unread records, so with a slow A the
+  results of B come late. When an earlier command has `-PipelineVariable`, or the proxy can't tell, B's proxy also waits
+  until the container has finished with each input (`MarkInput`), so that the variable holds the right object; without
+  that, most values were wrong behind a slow command. It costs about 0.5 ms per object on Windows and 1.3 ms on Linux. Host
+  commands between A and B then stall as well, for minutes if A is slow enough. Accepted: letting A pause after every
+  object would cost a round trip for each. A and B in separate containers don't stall; fusing is no way around it,
+  because a command with `-PipelineVariable` ends its run. The same wait covers a variable
+  that script on one side of the call may change and script on the other side uses, as far as the statement's text shows
+  (t/71). Known differences, where the value can be a later one without a warning: a variable set or read in a called
+  function or dot-sourced script; one object under two names; a variable passed to a command that changes it, such as
+  `Add-Member -InputObject $o`; and `$Error` or `$?` read behind the call.
+- **D46 Audit.** The launcher writes one record for every container it starts, because it is the only way to start one: the
+  Launch cmdlets, sessions, contained imports, the warm pool and `Measure-MxcStartup` alike. The record has the kind, the
+  policy's name and hash, the process id and the program, never arguments. A log that can't be written gives a verbose
+  message where there is a cmdlet to write it, and doesn't stop the launch. A container from the warm pool is recorded when
+  it starts, not when a session takes it.
+- **D47 `-WhatIf` and transcripts.** A contained command's `What if:` line appears on the host as it does in-process, but
+  `Start-Transcript` doesn't record it. In-process the engine adds it to the transcript through an internal call, which
+  phase 0 doesn't imitate. This is a known difference.
+- **D48 No provision-then-exec in phase 0.** The spec lets a session on a backend with a lifecycle (session container, WSL
+  container, Windows Sandbox) provision once and `exec` the server. We use create-and-run on every backend, so each
+  session gets a new container. This deviates from the spec. Sessions on those backends are untested.
+- **D49 The spec's end-to-end examples, differences.**
+  - Example 2: MXC 1.3.0 blocks a denied connection but doesn't record it. Tried on Windows in a real process container
+    with a TCP connection, enforced and with `-Permissive`; both blocked it. So `Invoke-MxcLearning` returns file denials and
+    others, and no network ones. `Update-MxcPolicy` handles network records should MXC deliver them.
+  - Example 3: the pure filter fuses only when the module is imported with `-EndpointLanguageMode ConstrainedLanguage` or
+    higher. The example leaves that out, and the default, `NoLanguage`, takes no script.
+  - Example 4: `-MxcDenialVariable` is a parameter of `Start-MxcJob`, not of `Receive-Job`. A service on the host's loopback is
+    reachable only with `ingress.hostLoopback`.
+- **D27 No ReadyToRun builds in phase 0.** They would make the assemblies platform-specific. Revisit with measurements
+  when packaging.
+
+## Seams
+
+| Component | Provides | Uses |
+| --- | --- | --- |
+| Policy | `IMxcPolicyService`, policy cmdlets | MXC executor (validate, probe) |
+| Runtime | `IMxcLauncher`, `IMxcSessionService`, `IMxcRemotingService`, PSRP transport, bootstrap, state envelope, object affinity, warm pool | Policy |
+| Proxy | Generator, cache, `Import-MxcModule` | Runtime metadata, Policy |
+| Fusion | `MxcProxyInvoker` (called by every proxy), token passing, purity check | Runtime sessions |
+| Launch | Process, job, command, native, learning cmdlets, audit events | Runtime launcher and sessions, Policy |
+
+Runtime is on everyone's path. Until it lands, Proxy, Fusion and Launch develop against test doubles of the
+interfaces, kept in their own `tests` folders, and rerun against real containers when it does.
+
+### Proxy function contract (Proxy generates it, Fusion executes it)
+
+`[Microsoft.PowerShell.Mxc.MxcProxyInvoker]::Begin($PSCmdlet, $PSBoundParameters)` returns an object with
+`Process(object)`, `End()` and `Dispose()`. The invoker reads module, command, NoFusion and IsSimple from the
+function's `[MxcProxy]` attribute, and the session from D12. The assembly is `Microsoft.PowerShell.Mxc.Fusion`.
+
+### Metadata document (Runtime returns it, Proxy validates it)
+
+JSON: `{ schema: 1, module: { name, version, guid }, commands: [ { name, kind, defaultParameterSet,
+supportsShouldProcess, confirmImpact, positionalBinding, outputTypes[], hasDynamicParameters, noFusion?, isAdvanced?,
+parameters: [ { name,
+typeName, aliases[], isPath, isDynamic, hasCompleter?, validateSet[], enumNames[], allowNull, allowEmptyString,
+allowEmptyCollection, sets: [ { name, position, mandatory, valueFromPipeline, valueFromPipelineByPropertyName,
+valueFromRemainingArguments } ] } ] } ], aliases: [ { name, target } ], scriptProperties: [ { typeName, name } ] }`.
+Missing optional fields mean `noFusion` false, `isAdvanced` true (false for a function without `CmdletBinding`, which may
+use `$args` or `$input`) and `hasCompleter` false. All of it is hostile input: Proxy checks every string against strict patterns and maps an unknown type to `object`.
+Format, type and help files are read by the host from the module folder as XML data, not from the container.
+
+Each command may also carry `help: { synopsis, description, notes, parameters: [ { name, description, defaultValue?,
+supportsWildcards? } ],
+examples: [ { title, code, remarks } ], inputTypes[], outputTypes[], links[] }`, all optional plain strings, except
+that `supportsWildcards` is a boolean. `defaultValue` is a literal as `Get-Help` shows it (a string without its
+quotes, a number, `True` or `False`), and the source text for everything else; a `$null` default is left out. Nothing is
+evaluated, so a constant expression such as `1+1` shows as source text, where in-process help shows the result.
+`[PSDefaultValue()]` on a parameter comes first: its `Help`, or else its `Value`. Proxy only shows `defaultValue` as help
+text, never in the proxy script. A parameter with either of the two is listed even when it has no description. Runtime
+fills it only for a function with comment-based help and no MAML file, so the host never parses module script to get
+help. Proxy writes it as escaped MAML text. It removes control characters, so help cannot send escape sequences to the
+terminal, caps the size, and keeps a link as a URI only when it is http or https, because `Get-Help -Online` opens it.

@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "defaults": [
+    {
+      "effort": "medium",
+      "harness": "claude",
+      "model": "opus"
+    }
+  ],
+  "name": "Tests",
+  "roleId": "61fbcc8a-fa64-4eed-8359-ed16409d1fb2"
+}

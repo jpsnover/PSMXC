@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "defaults": [
+    {
+      "effort": "high",
+      "harness": "claude",
+      "model": "opus"
+    }
+  ],
+  "name": "Fusion",
+  "roleId": "90af0266-5ce8-461f-8b93-6baa92ce9abf"
+}

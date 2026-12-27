@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "defaults": [
+    {
+      "effort": "high",
+      "harness": "claude",
+      "model": "opus"
+    }
+  ],
+  "name": "Runtime",
+  "roleId": "66c799cb-d663-44f0-8062-bfc2d77747fb"
+}

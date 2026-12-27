@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "defaults": [
+    {
+      "effort": "high",
+      "harness": "claude",
+      "model": "sonnet"
+    }
+  ],
+  "name": "Launch",
+  "roleId": "c0cf4aa9-fa25-4509-8abf-6b7fd97fd821"
+}
