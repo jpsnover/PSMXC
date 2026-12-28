@@ -147,7 +147,19 @@ Describe 'Launching into a WSL container (Windows)' -Skip:(-not $IsWindows) {
     }
 
     It 'refuses an interactive pwsh, which would need this console (Windows)' {
-        Assert-RefusedBeforeLaunch { pwsh -MxcPolicy $policy -NoProfile } MxcConsoleNotSupported
+        Assert-RefusedBeforeLaunch { pwsh -MxcPolicy $policy -NoProfile } MxcConsoleNotSupported Enter-MxcSession
+    }
+
+    It '<Name> starts the image''s own pwsh, not this computer''s (Windows)' -ForEach @(
+        @{ Name = 'Invoke-MxcCommand'; Script = { Invoke-MxcCommand -MxcPolicy $policy { 1 } } }
+        @{ Name = 'Start-MxcJob'; Script = { Start-MxcJob -MxcPolicy $policy { 1 } } }
+        @{ Name = 'New-PSSession -MxcPolicy'; Script = { New-PSSession -MxcPolicy $policy } }
+    ) {
+        $mxc.Remoting.Refusal = [Microsoft.PowerShell.Mxc.MxcException]::new('MxcLaunchFailed', 'recorded', $null, $null, $null)
+        $count = $mxc.Remoting.Requests.Count
+        try { $null = Get-TerminatingError $Script } finally { $mxc.Remoting.Refusal = $null }
+        $mxc.Remoting.Requests.Count | Should -Be ($count + 1)
+        $mxc.Remoting.Requests[-1].Process.CommandLine | Should -BeExactly "'pwsh' '-NoLogo' '-NoProfile' '-s'"
     }
 
     It 'closes standard input when none is redirected, and reports the exit code (Windows)' {

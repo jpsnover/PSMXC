@@ -8,6 +8,9 @@ namespace Microsoft.PowerShell.Mxc.Runtime;
 /// </summary>
 internal static class HostExecutionPolicy
 {
+    /// <summary>A WSL container is a Linux one.</summary>
+    internal static bool Applies(MxcPolicy policy) => OperatingSystem.IsWindows() && !WslcPaths.Applies(policy);
+
     /// <summary>The engine's own variable for the process scope. In the container only Group Policy comes before it.</summary>
     internal const string Variable = "PSExecutionPolicyPreference";
 
@@ -28,7 +31,7 @@ internal static class HostExecutionPolicy
     internal static MxcLaunchRequest Fill(MxcLaunchRequest request)
     {
         var environment = request.Process.Environment;
-        if (!OperatingSystem.IsWindows() || environment.Keys.Contains(Variable, StringComparer.OrdinalIgnoreCase)) return request;
+        if (!Applies(request.Policy) || environment.Keys.Contains(Variable, StringComparer.OrdinalIgnoreCase)) return request;
         var filled = new Dictionary<string, string>(environment, StringComparer.OrdinalIgnoreCase) { [Variable] = Current() };
         return request with { Process = request.Process with { Environment = filled } };
     }

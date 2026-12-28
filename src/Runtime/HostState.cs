@@ -80,7 +80,7 @@ internal sealed class HostState
             if (Granted(path))
             {
                 _refused = null;
-                if (!path.Equals(_location, s_paths)) { change["l"] = _location = path; change["u"] = _policy.Sidecar.OnUngrantedLocation.ToString(); }
+                if (!path.Equals(_location, s_paths)) { _location = path; change["l"] = WslcPaths.Applies(_policy) ? WslcPaths.ToContainer(_policy, path) : path; change["u"] = _policy.Sidecar.OnUngrantedLocation.ToString(); }
             }
             else if (!path.Equals(_refused, s_paths))
             {
@@ -111,7 +111,7 @@ internal sealed class HostState
         foreach (DictionaryEntry e in block) all[(string)e.Key] = (string?)e.Value ?? "";
         var now = new Dictionary<string, string>(MxcServices.Get<IMxcPolicyService>().FilterEnvironment(_policy, all), s_names);
         foreach (var name in s_own) if (_environment.TryGetValue(name, out var value)) now[name] = value; else now.Remove(name);
-        if (OperatingSystem.IsWindows())
+        if (HostExecutionPolicy.Applies(_policy))
         {
             // What is in effect, not the variable: that may be unset or filtered out. Another scope is looked at only for a new session.
             var own = Environment.GetEnvironmentVariable(HostExecutionPolicy.Variable);
@@ -189,7 +189,7 @@ internal sealed class HostState
         if (!FlowsBack) return done;
         lock (Lock)
         {
-            if (changes["l"] is JsonValue l && l.TryGetValue(out string? path) && LocalFolder.Exists(path) && !path.Equals(Location(state), s_paths))
+            if (changes["l"] is JsonValue l && l.TryGetValue(out string? given) && (WslcPaths.Applies(_policy) ? WslcPaths.ToHost(given) : given) is { } path && LocalFolder.Exists(path) && !path.Equals(Location(state), s_paths))
             {
                 state.Path.SetLocation(WildcardPattern.Escape(path));
                 _location = path;

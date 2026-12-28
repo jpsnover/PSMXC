@@ -39,7 +39,7 @@ internal sealed class ServerConnection : IDisposable
             using (var import = System.Management.Automation.PowerShell.Create())
             {
                 import.Runspace = runspace;
-                import.AddCommand("Microsoft.PowerShell.Core\\Import-Module").AddParameter("Name", Path.Combine(ServerLaunch.Folder, ServerLaunch.AssemblyName)).AddParameter("ErrorAction", "Stop");
+                import.AddCommand("Microsoft.PowerShell.Core\\Import-Module").AddParameter("Name", ServerLaunch.Assembly(request.Policy)).AddParameter("ErrorAction", "Stop");
                 var done = import.BeginInvoke();
                 if (!done.AsyncWaitHandle.WaitOne(MxcRemotingService.OpenTimeout))
                     throw new MxcException("MxcServerNotResponding", $"The contained PowerShell server for MXC policy '{request.Policy}' did not become ready.", null, request.Policy);

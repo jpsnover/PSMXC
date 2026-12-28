@@ -44,6 +44,15 @@ Describe 'A create-and-run WSL container (Windows with wslc and pulled images)' 
         } $launcher, (New-WslRequest "/bin/sh -c 'echo hi; exit 3'"), $How
         $out | Should -Be $Apartment, 'hi', 3, $true
     }
+    It 'is refused with a clear error while another uses the image store (Windows with wslc and pulled images)' -Skip:(-not $hasImages) {
+        $first = $launcher.Start((New-WslRequest "/bin/sh -c 'echo up; sleep 100'"))
+        try {
+            [IO.StreamReader]::new($first.StandardOutput).ReadLine() | Should -Be up
+            $e = Get-MxcError { $second = $launcher.Start((New-WslRequest "/bin/sh -c 'echo two'")); try { $second.WaitForExitAsync().GetAwaiter().GetResult() } finally { $second.Dispose() } }
+            $e.ErrorId, $e.Field, $e.Policy.Name | Should -Be MxcWslcStoreBusy, wslc.storagePath, $policy.Name; $e.Message | Should -BeLike '*Wait until*'
+        } finally { $first.Dispose() }
+        $third = $launcher.Start((New-WslRequest "/bin/sh -c 'echo three'")); try { [IO.StreamReader]::new($third.StandardOutput).ReadToEnd().Trim() | Should -Be three } finally { $third.Dispose() }
+    }
     It 'is ended by a caller on an STA thread (Windows with wslc and pulled images)' -Skip:(-not $hasImages) {
         $out = Invoke-In STA {
             param($launcher, $request)

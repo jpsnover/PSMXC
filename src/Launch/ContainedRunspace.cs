@@ -50,15 +50,19 @@ internal sealed class MxcContainedRunspace : IDisposable
         }
     }
 
-    // The server starts in the home folder. `setup` runs while the session is still FullLanguage; the policy's
+    // The server starts in the home folder, except in a WSL container. `setup` runs while the session is still FullLanguage; the policy's
     // language mode applies to what runs from here on.
     private void Initialize(MxcLaunchRequest request, string? setup)
     {
         using var shell = System.Management.Automation.PowerShell.Create();
         shell.Runspace = Runspace;
-        shell.AddCommand("Microsoft.PowerShell.Management\\Set-Location")
-            .AddParameter("LiteralPath", request.Process.WorkingDirectory)
-            .AddParameter("ErrorAction", ActionPreference.Stop);
+        // A WSL container has another name for the folder, and the server was started in it.
+        if (WslcLaunch.Applies(request.Policy))
+            shell.AddScript("Microsoft.PowerShell.Management\\Set-Location -LiteralPath ([Environment]::CurrentDirectory) -ErrorAction Stop");
+        else
+            shell.AddCommand("Microsoft.PowerShell.Management\\Set-Location")
+                .AddParameter("LiteralPath", request.Process.WorkingDirectory)
+                .AddParameter("ErrorAction", ActionPreference.Stop);
         shell.Invoke();
         if (setup is not null)
         {

@@ -40,6 +40,6 @@ internal static class ContainerList
         if (gone.Count > 0) lock (s_all) s_all.RemoveAll(gone.Contains);
         var sessions = MxcServices.Get<IMxcSessionService>().Sessions;
         return all.Where(e => !gone.Contains(e)).Select(e =>
-            new MxcContainer(e.Process, e.Policy, e.Kind, e.CommandLine, e.Started, sessions.FirstOrDefault(s => s.ProcessId == e.Process.Id))).ToList();
+            new MxcContainer(e.Process, e.Policy, e.Kind, e.CommandLine, e.Started, sessions.FirstOrDefault(s => s is MxcSession own && own.Process == e.Process))).ToList();
     }
 }

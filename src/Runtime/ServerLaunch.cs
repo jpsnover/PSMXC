@@ -11,15 +11,24 @@ internal static class ServerLaunch
     /// <summary>Holds the server's assembly and nothing else, so granting it exposes nothing else (docs/design.md D20).</summary>
     internal static string Folder { get; } = Path.Combine(Path.GetDirectoryName(typeof(ServerLaunch).Assembly.Location)!, "container");
 
+    /// <summary>The server's assembly, as the container names it.</summary>
+    internal static string Assembly(MxcPolicy policy)
+    {
+        var path = Path.Combine(Folder, AssemblyName);
+        return WslcPaths.Applies(policy) ? WslcPaths.ToContainer(policy, path) : path;
+    }
+
     internal static MxcLaunchRequest Request(MxcPolicy policy, bool allowUnenforced, string kind)
     {
         var policies = MxcServices.Get<IMxcPolicyService>();
-        var pwsh = MxcServices.Get<IMxcLauncher>().ResolveContainedPwsh();
+        // A WSL container runs the pwsh of its image.
+        var image = WslcPaths.Applies(policy);
+        var pwsh = image ? "pwsh" : MxcServices.Get<IMxcLauncher>().ResolveContainedPwsh();
         // A grant is on the real folder, so the launch must name it too.
-        pwsh = File.ResolveLinkTarget(pwsh, returnFinalTarget: true)?.FullName ?? pwsh;
+        if (!image) pwsh = File.ResolveLinkTarget(pwsh, returnFinalTarget: true)?.FullName ?? pwsh;
         Require(policies, policy, Folder, "MxcServerNotGranted", "the folder of the module's contained server");
         var home = Path.GetDirectoryName(pwsh)!;
-        var readableAnyway = OperatingSystem.IsLinux() && home.StartsWith("/usr/", StringComparison.Ordinal);
+        var readableAnyway = image || (OperatingSystem.IsLinux() && home.StartsWith("/usr/", StringComparison.Ordinal));
         if (!readableAnyway) Require(policies, policy, home, "MxcPwshNotGranted", "the folder of the PowerShell to run in the container");
 
         var environment = new Dictionary<string, string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
@@ -29,9 +38,9 @@ internal static class ServerLaunch
             ["POWERSHELL_TELEMETRY_OPTOUT"] = "1",
             ["POWERSHELL_UPDATECHECK"] = "Off",
         };
-        if (OperatingSystem.IsWindows()) environment[HostExecutionPolicy.Variable] = HostExecutionPolicy.Current();
+        if (HostExecutionPolicy.Applies(policy)) environment[HostExecutionPolicy.Variable] = HostExecutionPolicy.Current();
         // The server folder is granted by every usable policy, so it is a working directory that always works.
-        return new MxcLaunchRequest(policy, new MxcProcessSpec(MxcCommandLine.Join(pwsh, new[] { "-NoProfile", "-NoLogo", "-s" }), Folder, environment))
+        return new MxcLaunchRequest(policy, new MxcProcessSpec(MxcCommandLine.Join(pwsh, new[] { "-NoProfile", "-NoLogo", "-s" }, windows: OperatingSystem.IsWindows() && !image), Folder, environment))
         {
             AllowUnenforced = allowUnenforced, Kind = kind, Executable = pwsh,
         };

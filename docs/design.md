@@ -468,17 +468,24 @@ Found by Policy while building t/8:
   - **Image pull is fail-closed:** MXC refuses to pull an uncached image when egress default is deny (the pull would
     reach the registry outside the declared policy); warm with `wxc-exec --setup-wslc --image <ref>` (fills
     `%TEMP%\mxc-wslc-sessions`), set `wslc.imageTarPath`, or allow egress. **Image-store poisoning:** anything that can
-    write `%TEMP%\mxc-wslc-sessions` could swap the image a later wslc launch runs with that policy's grants, so the
-    store is registered as a trusted host folder once it exists — a `%TEMP%` grant that covers it is then refused
-    (decision p/4#55).
+    write a wslc image store could swap the image a later wslc launch runs with that policy's grants, so both stores —
+    the create-and-run store `%TEMP%\mxc-wslc-sessions` and the lifecycle-session store
+    `%LOCALAPPDATA%\mxc\wslc-store-slots` (t/103/t/106) — are registered as trusted host folders. To close a
+    pre-first-use hole (a process container with a `%TEMP%` grant could *create* the store with its own image before any
+    wslc launch), the create-and-run store is trusted whenever `wslc.exe` is installed, existing or not (t/106, decision
+    p/4#62); the lifecycle store likewise. A `%TEMP%`/`%LOCALAPPDATA%` grant that covers a store is then refused with
+    `MxcHostFolderWritable`. Consequence: on any machine with a current WSL (which ships `wslc.exe` — 3.0.5 here), a
+    policy that grants all of `$env:TEMP` — including the spec's main example (spec line 149) — is refused at launch,
+    not only after first container use (decisions p/4#55, p/4#62).
   - **Availability:** no probe bit (`--probe` reports only process container, isolation session, hyperlight), so it is
     inferred from WSL2-present + image-cached (human-approved, p/3#56): `Get-MxcBackend` reports true with `wslc.exe`
     and a pulled image in the store, `null` (unknown) with no store, false otherwise or off Windows (t/101).
   - `WslcConfig`: `image` (default `alpine:latest`), `storagePath`, `targetOs` (linux only), `cpuCount`, `memoryMb`,
     `gpu`, `imageTarPath`, `portMappings` (TCP only); set via `Set-MxcWslcConfig` (t/101). Contained pwsh **sessions**
     need `pwsh` inside the image — Microsoft's `mcr.microsoft.com/powershell` (p/3#56), and `-ForPowerShell` on wslc
-    selects that image and skips the (useless) host-pwsh grant; untested until the session lifecycle lands (t/103),
-    needs an arm64 variant on this box. macOS has no wslc; Linux uses bubblewrap.
+    selects that image (the `7.5-azurelinux-3.0-arm64` tag on this ARM64 box — the untagged image has no arm64 variant,
+    t/106) and skips the (useless) host-pwsh grant. The session lifecycle landed in t/103: `Invoke-MxcCommand`, jobs and
+    remoting all run in a real WSL container, verified on Windows ARM64. macOS has no wslc; Linux uses bubblewrap.
   - **Implemented (t/101) and its deviations:** availability is true with `wslc.exe` + a pulled image in the store,
     `null` with no store, false otherwise/off-Windows. The request sends the image's own environment (host `PATH`/`TEMP`
     not passed — the host PATH leaves no command findable), and grants/cwd with their **on-disk spelling** (t/102/t/103
@@ -488,6 +495,15 @@ Found by Policy while building t/8:
     `wxc-exec` refuses) and the module strips it at launch; a raw no-`ui` policy needs `-AllowUnenforced`. Port mappings
     are accepted even with ingress `deny` (asked for by name). Not tested: GPU, traffic through a port mapping,
     `imageTarPath` loading, any image but alpine.
+  - **Session lifecycle (t/103/t/107/t/108) operational facts (Windows ARM64):** the state-aware lifecycle
+    (provision/start/exec/stop/deprovision) starts a container in ~0.3 s versus ~3 s for create-and-run, and
+    `wslc.exe kill` ends one in ~0.2 s versus ~60 s for an MXC-mediated kill. A wslc container **outlives a host-process
+    kill by ~1 min** (unlike the other backends, which die with the host), so the lifecycle must deprovision explicitly.
+    Paths inside a **command argument are not translated** across the `/mnt/<drive>` mount — `Get-ChildItem C:\x` in the
+    container finds nothing; only `process.cwd` and declared grants are mapped. MXC allows **8 servers per user**;
+    lifecycle sessions take a server slot rather than the single-container create-and-run store, so they need no store
+    lock, but a 9th concurrent session is refused. `MxcWslcStoreBusy` (t/107) is the clear error when the create-and-run
+    store's one slot is already taken.
 - **D27 No ReadyToRun builds in phase 0.** They would make the assemblies platform-specific. Revisit with measurements
   when packaging.
 

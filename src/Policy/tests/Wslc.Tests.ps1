@@ -131,8 +131,18 @@ Describe 'A new WSL container policy' {
     }
     It 'takes a PowerShell image and no grant on this machine''s pwsh with -ForPowerShell' {
         $p = New-MxcPolicy -Containment Wslc -ForPowerShell
-        ($p.ExtensionJson['wslc'] | ConvertFrom-Json).image | Should -Be 'mcr.microsoft.com/powershell'
+        $arm = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64'
+        ($p.ExtensionJson['wslc'] | ConvertFrom-Json).image |
+            Should -BeExactly ('mcr.microsoft.com/powershell:7.5-azurelinux-3.0' + ($arm ? '-arm64' : ''))
         @($p.ReadOnlyPaths | Where-Object { (Split-Path $_ -Leaf) -ne 'container' }) | Should -BeNullOrEmpty
+    }
+    It 'picks the image made for a <Machine> machine' -ForEach @(
+        @{ Machine = 'X64'; Image = 'mcr.microsoft.com/powershell:7.5-azurelinux-3.0' }
+        @{ Machine = 'Arm64'; Image = 'mcr.microsoft.com/powershell:7.5-azurelinux-3.0-arm64' }
+    ) {
+        $type = [Microsoft.PowerShell.Mxc.NewMxcPolicyCommand]
+        $pick = $type.GetMethod('PowerShellImage', [Reflection.BindingFlags]'NonPublic,Static')
+        $pick.Invoke($null, @([Runtime.InteropServices.Architecture]$Machine)) | Should -BeExactly $Image
     }
 }
 
@@ -182,19 +192,79 @@ Describe 'Set-MxcWslcConfig' {
     }
 }
 
-Describe 'The image store as a folder this shell trusts (Windows)' {
-    It 'refuses another backend''s grant over it, once it exists (Windows)' -Skip:(-not $IsWindows) {
+Describe 'The image store as a folder this shell trusts' {
+    It 'is <Protected> with wslc installed: <Wslc>, and the store made: <Made>' -ForEach @(
+        @{ Wslc = $false; Made = $false; Protected = 'not protected' }
+        @{ Wslc = $false; Made = $true; Protected = 'protected' }
+        @{ Wslc = $true; Made = $false; Protected = 'protected' }
+        @{ Wslc = $true; Made = $true; Protected = 'protected' }
+    ) {
+        $wsl = New-Folder (Join-Path $root "trust-wsl-$Wslc-$Made")
+        $store = Join-Path $root "trust-store-$Wslc-$Made"
+        if ($Wslc) { Set-Content (Join-Path $wsl wslc.exe) '' }
+        if ($Made) { $null = New-Folder $store }
+        $type = [Microsoft.PowerShell.Mxc.MergeMxcPolicyCommand].Assembly.GetType('Microsoft.PowerShell.Mxc.WslcRules', $true)
+        $found = $type.GetMethod('ProtectedStore', [type[]]@([string], [string])).Invoke($null, @([string]$wsl, [string]$store))
+        $found | Should -Be ($Protected -eq 'protected' ? $store : $null)
+    }
+    It 'refuses another backend''s grant over it, before it exists where wslc is installed (Windows)' -Skip:(-not $IsWindows) {
         $temp = New-Folder (Join-Path $root temp)
+        $store = Join-Path $temp mxc-wslc-sessions
+        $installed = Test-Path (Join-Path $env:ProgramFiles 'WSL/wslc.exe')
         $before = $env:TMP
         $env:TMP = $temp
         try {
             $p = New-MxcPolicy | Add-MxcFileRule -ReadWrite $temp
-            $Service.FindWritableHostFolder($p).Name | Should -Not -Be 'the WSL container image store'
-            $store = New-Folder (Join-Path $temp mxc-wslc-sessions)
+            if (-not $installed) {
+                $Service.FindWritableHostFolder($p).Name | Should -Not -Be 'the WSL container image store'
+                $null = New-Folder $store
+            }
             $found = $Service.FindWritableHostFolder($p)
             $found.Name, $found.Path | Should -Be 'the WSL container image store', $store
+            Test-Path $store | Should -Be (-not $installed)
         }
         finally { $env:TMP = $before }
+    }
+}
+
+# MXC's daemon keeps the images of its lifecycle containers there, so whoever writes there chooses what sessions run.
+Describe 'The image store of sessions as a folder this shell trusts (Windows)' {
+    BeforeAll {
+        if (-not $IsWindows) { return }
+        $script:local = New-Folder (Join-Path $root appdata)
+        $script:before = $env:LOCALAPPDATA, $env:TMP
+    }
+    BeforeEach { if ($IsWindows) { $env:LOCALAPPDATA = $local } }
+    AfterEach { if ($IsWindows) { $env:LOCALAPPDATA, $env:TMP = $before } }
+
+    It 'refuses a grant <Where> it, before it exists (Windows)' -Skip:(-not $IsWindows) -ForEach @(
+        @{ Where = 'just above'; Grant = 'mxc' }
+        @{ Where = 'on'; Grant = 'mxc/wslc-store-slots' }
+        @{ Where = 'inside'; Grant = 'mxc/wslc-store-slots/slot-0' }
+    ) {
+        $store = Join-Path $local mxc wslc-store-slots
+        Test-Path $store | Should -BeFalse
+        foreach ($p in (New-MxcPolicy), (New-Wslc)) {
+            $p = $p | Add-MxcFileRule -ReadWrite (Join-Path $local $Grant)
+            $found = $Service.FindWritableHostFolder($p)
+            $found.Name, $found.Path | Should -Be 'the WSL session image store', $store
+        }
+        @((Test-MxcPolicy $p -WarningAction SilentlyContinue).Warnings) -join "`n" | Should -Match 'the WSL session image store'
+    }
+    It 'leaves alone a read-only grant of it and a grant beside it (Windows)' -Skip:(-not $IsWindows) {
+        $p = New-MxcPolicy | Add-MxcFileRule -ReadOnly (Join-Path $local mxc) -ReadWrite (Join-Path $local mxc other)
+        $Service.FindWritableHostFolder($p) | Should -BeNullOrEmpty
+    }
+    It 'is in the temporary folder when LOCALAPPDATA is not set, as MXC has it (Windows)' -Skip:(-not $IsWindows) {
+        $temp = New-Folder (Join-Path $root temp-for-sessions)
+        $env:TMP = $temp
+        $env:LOCALAPPDATA = $null
+        $p = New-MxcPolicy | Add-MxcFileRule -ReadWrite (Join-Path $temp mxc)
+        $found = $Service.FindWritableHostFolder($p)
+        $found.Name, $found.Path | Should -Be 'the WSL session image store', (Join-Path $temp mxc wslc-store-slots)
+    }
+    It 'is not listed on another system than Windows' -Skip:$IsWindows {
+        [Microsoft.PowerShell.Mxc.MxcHostFolders]::All.Name | Should -Not -Contain 'the WSL session image store'
     }
 }
 

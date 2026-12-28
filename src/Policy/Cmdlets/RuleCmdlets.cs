@@ -2,6 +2,7 @@ using System.Collections;
 using System.Management.Automation;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 
 namespace Microsoft.PowerShell.Mxc;
@@ -22,6 +23,10 @@ public sealed class NewMxcPolicyCommand : MxcPolicyCmdlet
 
     [Parameter]
     public string[]? ForModule { get; set; }
+
+    /// <summary>Microsoft's image without a tag has no ARM64 variant, and each of these tags holds one architecture.</summary>
+    internal static string PowerShellImage(Architecture machine) =>
+        "mcr.microsoft.com/powershell:7.5-azurelinux-3.0" + (machine == Architecture.Arm64 ? "-arm64" : "");
 
     protected override void ProcessRecord()
     {
@@ -52,7 +57,7 @@ public sealed class NewMxcPolicyCommand : MxcPolicyCmdlet
 
         // A Linux container cannot run this machine's pwsh, so it takes an image that has one.
         if (ForPowerShell && wslc)
-            policy.ExtensionJson["wslc"] = new JsonObject { ["image"] = "mcr.microsoft.com/powershell" }.ToJsonString();
+            policy.ExtensionJson["wslc"] = new JsonObject { ["image"] = PowerShellImage(RuntimeInformation.OSArchitecture) }.ToJsonString();
         else if (ForPowerShell)
         {
             var pwsh = Guard(() => MxcServices.Get<IMxcLauncher>().ResolveContainedPwsh(), policy);

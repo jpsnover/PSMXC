@@ -45,6 +45,27 @@ internal sealed partial class MxcLauncher : IMxcLauncher
     public IMxcProcess Start(MxcLaunchRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
+        return Start(request, (json, service) => new MxcProcessHandle(Sdk.Dev.MxcContainer.SpawnWithExtendedOptionsJson(json, new Sdk.Dev.SpawnExtendedJsonOptions
+        {
+            Stdio = request.InheritConsole ? SpawnStdio.Inherit : SpawnStdio.Pipes,
+        }), request, service));
+    }
+
+    /// <summary>
+    /// Starts a contained PowerShell server, which lives as long as its session. For the WSL backend its working
+    /// directory may be a path of the container's own.
+    /// </summary>
+    internal IMxcProcess StartServer(MxcLaunchRequest request)
+    {
+        if (!WslcPaths.Applies(request.Policy)) return Start(request);
+        var inside = request.Process.WorkingDirectory is { } folder && WslcPaths.IsInContainer(folder) ? folder : null;
+        if (inside is not null) request = request with { Process = request.Process with { WorkingDirectory = null } };
+        return Start(request, (json, _) => WslcServer.Start(request, json,
+            inside ?? (WslcPaths.Folder(json) is { } granted ? WslcPaths.Mount(granted) : null), new WslcCalls()));
+    }
+
+    private static IMxcProcess Start(MxcLaunchRequest request, Func<string, IMxcPolicyService, IMxcProcess> start)
+    {
         Check(request);
         var policy = request.Policy;
         var service = MxcServices.Get<IMxcPolicyService>();
@@ -53,11 +74,7 @@ internal sealed partial class MxcLauncher : IMxcLauncher
 
         try
         {
-            var process = ComThread.Run(() => Sdk.Dev.MxcContainer.SpawnWithExtendedOptionsJson(json, new Sdk.Dev.SpawnExtendedJsonOptions
-            {
-                Stdio = request.InheritConsole ? SpawnStdio.Inherit : SpawnStdio.Pipes,
-            }));
-            var handle = new MxcProcessHandle(process, request, service);
+            var handle = ComThread.Run(() => start(json, service));
             ContainerList.Add(handle, request);
             AuditLog.Write(request, service, handle.Id);
             return handle;
@@ -75,6 +92,12 @@ internal sealed partial class MxcLauncher : IMxcLauncher
 
     internal static MxcException Refused(Sdk.MxcException e, MxcPolicy policy)
     {
+        // A sharing violation: the store is a disk that one WSL virtual machine at a time can use.
+        if (WslcPaths.Applies(policy) && e.Message.Contains("0x80070020", StringComparison.OrdinalIgnoreCase))
+            return new MxcException("MxcWslcStoreBusy",
+                $"The WSL container for policy '{policy}' was not started: another one is using the same image store (wslc.storagePath), and MXC runs one " +
+                "program at a time from a store. Wait until the other has ended, or give this policy a store of its own with Set-MxcWslcConfig -StoragePath. " +
+                $"Sessions do not have this limit. MXC reported: {e.Message}", "wslc.storagePath", policy, e);
         var id = e.Code switch
         {
             ErrorCode.PolicyValidation or ErrorCode.MalformedRequest => "MxcPolicyRejected",

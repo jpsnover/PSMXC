@@ -50,6 +50,7 @@ internal sealed class MxcSession : IMxcSession
     private int _targetStage = -1;
     private int _nextId;
     private bool _modulesChanged;
+    private readonly Dictionary<string, string> _places = new(s_paths);     // see InContainer
     private bool _ready;
     private bool _interrupting;
     private Timer? _stopTimer;
@@ -73,7 +74,9 @@ internal sealed class MxcSession : IMxcSession
     public MxcPolicy Policy { get; }
     public MxcSessionOptions Options { get; }
     public MxcSessionState State { get; private set; }
-    public int? ProcessId => _server?.Process?.Id;
+    internal IMxcProcess? Process => _server?.Process;
+    /// <summary>Null for a WSL container too, whose processes this computer does not list.</summary>
+    public int? ProcessId => Process is { Id: not 0 and var id } ? id : null;
 
     public override string ToString()
     {
@@ -547,13 +550,25 @@ internal sealed class MxcSession : IMxcSession
         if (header is not null) Send(header);
     }
 
+    /// <summary>A module of the session, by the path that the container has it at. A name stays as it is.</summary>
+    private string? InContainer(string? module)
+    {
+        if (module is null || !WslcPaths.Applies(Policy)) return module;
+        lock (Gate)
+        {
+            if (!_modules.ContainsKey(module)) return module;
+            if (!_places.TryGetValue(module, out var place)) _places[module] = place = WslcPaths.ToContainer(Policy, module);
+            return place;
+        }
+    }
+
     private JsonObject? ModulesHeader()
     {
         if (!_modulesChanged || State != MxcSessionState.Open) return null;
         _modulesChanged = false;
             // The scripts are opaque text here; only the container compiles them.
-            var computed = _modules.SelectMany(static m => m.Value.Select(c => (JsonNode?)new JsonObject { ["m"] = m.Key, ["t"] = c.TypeName, ["n"] = c.Name, ["s"] = c.Script })).ToArray();
-        return new JsonObject { ["k"] = "modules", ["paths"] = new JsonArray(_modules.Keys.Select(static p => (JsonNode?)p).ToArray()), ["computed"] = new JsonArray(computed) };
+            var computed = _modules.SelectMany(m => m.Value.Select(c => (JsonNode?)new JsonObject { ["m"] = InContainer(m.Key), ["t"] = c.TypeName, ["n"] = c.Name, ["s"] = c.Script })).ToArray();
+        return new JsonObject { ["k"] = "modules", ["paths"] = new JsonArray(_modules.Keys.Select(p => (JsonNode?)InContainer(p)).ToArray()), ["computed"] = new JsonArray(computed) };
     }
 
     public IMxcInvocation Invoke(IReadOnlyList<MxcStage> stages, MxcInvocationContext context)
@@ -563,7 +578,7 @@ internal sealed class MxcSession : IMxcSession
         if (stages.Count == 0) throw new ArgumentException("A pipeline needs at least one stage.", nameof(stages));
         var arguments = new ArgumentWriter(Options.EndpointLanguageMode, Policy);
         var list = new JsonArray();
-        foreach (var stage in stages) list.Add(new JsonObject { ["m"] = stage.Module, ["c"] = stage.Command, ["p"] = arguments.Add(stage.Parameters) });
+        foreach (var stage in stages) list.Add(new JsonObject { ["m"] = InContainer(stage.Module), ["c"] = stage.Command, ["p"] = arguments.Add(stage.Parameters) });
         var shared = new JsonArray();
         foreach (var name in Options.ShareVariable) shared.Add(new JsonObject { ["n"] = name, ["v"] = arguments.Variable(context.SessionState.PSVariable.Get(name)) });
         _state.CheckLocation(context.SessionState);
@@ -626,7 +641,7 @@ internal sealed class MxcSession : IMxcSession
         SendModules();
         using var asked = Open("query", header =>
         {
-            header["q"] = question; header["module"] = module; header["command"] = command; header["parameter"] = parameter; header["word"] = word; header["p"] = list;
+            header["q"] = question; header["module"] = InContainer(module); header["command"] = command; header["parameter"] = parameter; header["word"] = word; header["p"] = list;
         }, arguments.Payload, null);
         var deadline = Environment.TickCount64 + (long)timeout.TotalMilliseconds;
         MxcRecord? record;

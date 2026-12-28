@@ -92,7 +92,8 @@ internal sealed class MxcServerProcess
             if (Request.InheritConsole)
                 throw new MxcException("MxcInheritConsoleNotSupported",
                     "A contained PowerShell session cannot inherit the console: its pipes carry the remoting protocol.", null, Request.Policy);
-            Process = MxcServices.Get<IMxcLauncher>().Start(Request);
+            var launcher = MxcServices.Get<IMxcLauncher>();
+            Process = launcher is MxcLauncher own ? own.StartServer(Request) : launcher.Start(Request);
             Describe(Kind);
             var stderr = Process.StandardError!;
             _errorReader = Task.Factory.StartNew(() => ReadErrors(stderr), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);

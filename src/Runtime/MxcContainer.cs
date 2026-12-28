@@ -11,7 +11,7 @@ public sealed class MxcContainer
         MxcPolicy = policy; Kind = kind; CommandLine = commandLine; StartTime = startTime; Session = session;
     }
 
-    /// <summary>Process id on this machine.</summary>
+    /// <summary>Process id on this machine; 0 for a WSL container, which has none.</summary>
     public int Id => _process.Id;
     public string? PolicyName => MxcPolicy.Name;
     public string Backend => Runtime.MxcSession.Backend(MxcPolicy);
@@ -24,7 +24,7 @@ public sealed class MxcContainer
     public MxcPolicy MxcPolicy { get; }
     public string CommandLine { get; }
 
-    public override string ToString() => $"{Id} ({PolicyName ?? "unnamed policy"}, {Kind})";
+    public override string ToString() => $"{(Id != 0 ? Id : "WSL container")} ({PolicyName ?? "unnamed policy"}, {Kind})";
 
     /// <summary>Ends the container and waits until it has gone. Whoever started it still owns the process object.</summary>
     /// <returns>False when it is still there after ten seconds.</returns>

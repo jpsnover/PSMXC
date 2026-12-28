@@ -195,6 +195,7 @@ public abstract class MxcLaunchCmdlet : PSCmdlet
     private protected string ContainedPwsh(Policy policy)
     {
         RequireUiForPwsh(policy);
+        if (WslcLaunch.Applies(policy)) return "pwsh"; // The image's own.
         try { return MxcServices.Get<IMxcLauncher>().ResolveContainedPwsh(); }
         catch (MxcException e)
         {

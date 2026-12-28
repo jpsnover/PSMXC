@@ -31,8 +31,9 @@ public sealed class MxcPolicyModuleInitializer : IModuleAssemblyInitializer
             });
         }
         // Where later WSL containers get their image from, which they run with their own policy's grants.
-        MxcHostFolders.Register("the WSL container image store", () =>
-            OperatingSystem.IsWindows() && Directory.Exists(WslcRules.DefaultStore) ? WslcRules.DefaultStore : null);
+        MxcHostFolders.Register("the WSL container image store", () => OperatingSystem.IsWindows() ? WslcRules.ProtectedStore() : null);
+        // Before it exists too, so that no container can put one there for the first session.
+        MxcHostFolders.Register("the WSL session image store", () => OperatingSystem.IsWindows() ? WslcRules.SessionStores : null);
         MxcHostFolders.Register("the per-user policy store",() => PolicyStore.Root(MxcPolicyScope.CurrentUser));
         MxcHostFolders.Register("the per-machine policy store", () => PolicyStore.Root(MxcPolicyScope.AllUsers));
     }

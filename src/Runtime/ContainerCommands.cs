@@ -11,7 +11,7 @@ public abstract class MxcContainerCmdlet : MxcRuntimeCmdlet
         var all = ContainerList.Running();
         foreach (var id in ids ?? Array.Empty<int>())
         {
-            var found = all.Find(c => c.Id == id);
+            var found = all.Find(c => c.Id == id && id != 0);
             if (found is not null) yield return found; else NotFound($"This PowerShell started no container with the process id {id} that is still running.", id);
         }
         foreach (var name in policyNames ?? Array.Empty<string>())

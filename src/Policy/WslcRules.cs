@@ -11,17 +11,33 @@ internal static class WslcRules
 {
     public static string DefaultStore => Path.Combine(Path.GetTempPath(), "mxc-wslc-sessions");
 
+    /// <summary>Where MXC keeps the images of the containers its lifecycle makes, which are those of sessions.</summary>
+    public static string SessionStores => Path.Combine(
+        Environment.GetEnvironmentVariable("LOCALAPPDATA") is { Length: > 0 } local ? local : Path.GetTempPath(), "mxc", "wslc-store-slots");
+
     /// <summary>
     /// MXC has no probe for this backend. True when the WSL that runs containers is installed and images have been
     /// pulled into the default store; null when it is installed and none has, as a policy may name its own store or
     /// image file, or let the first launch pull one. Which images a store holds cannot be read without starting it.
     /// </summary>
     public static bool? Available(string wslFolder, string store) =>
-        !File.Exists(Path.Combine(wslFolder, "wslc.exe")) ? false
+        !Installed(wslFolder) ? false
         : File.Exists(Path.Combine(store, "storage.vhdx")) ? true : null;
 
-    public static bool? Available() =>
-        Available(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WSL"), DefaultStore);
+    public static bool? Available() => Available(WslFolder, DefaultStore);
+
+    /// <summary>
+    /// The default store, when no grant may let a container write it: with WSL containers installed also before it
+    /// exists, because whoever makes it then chooses what the first launch runs.
+    /// </summary>
+    public static string? ProtectedStore(string wslFolder, string store) =>
+        Installed(wslFolder) || Directory.Exists(store) ? store : null;
+
+    public static string? ProtectedStore() => ProtectedStore(WslFolder, DefaultStore);
+
+    private static string WslFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WSL");
+
+    private static bool Installed(string wslFolder) => File.Exists(Path.Combine(wslFolder, "wslc.exe"));
 
     /// <summary>What no launch can accept, with -AllowUnenforced or without.</summary>
     /// <param name="local">False for a policy looked at on another OS, where its paths cannot be followed.</param>
