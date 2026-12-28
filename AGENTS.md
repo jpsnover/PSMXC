@@ -49,7 +49,12 @@ Everything must work on Windows, Linux and macOS. The human develops on Windows 
 - **Fail closed.** No code path may fall back to an uncontained launch. A test double for the launcher lives in
   test code only, never in a shipped assembly.
 - **The host never runs or parses as code anything that came from a container.**
-- Errors carry a stable ErrorId, and a refused launch has the policy as TargetObject and names the field.
+- Errors follow **`docs/error-messages.md`**. Recover first (retry a transient failure, fall back, or accept partial
+  results); if you can't, the error carries a stable ErrorId and says the **Goal**, the **Problem** with the actual
+  values (path, id, status), and the **Next steps** (a concrete action, never "try again"/"contact support"). A refused
+  launch has the policy as TargetObject and names the field. Keep the caught exception as `inner`; never an empty catch
+  or a bare-string throw; WARN which fallback was taken and why; summarise per-item failures for batch work; never put a
+  secret in a message or log.
 - C# cmdlets, .NET 8, warnings are errors, PowerShell 7.4 API surface. Comment-based or MAML help is Tests' job.
 - Unit tests for your component are yours, in `src/<Component>/tests/*.Tests.ps1`. Every behaviour the spec states
   for your component has a test, including its error cases. Anything that claims containment is tested in a real
