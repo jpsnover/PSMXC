@@ -21,8 +21,8 @@ internal sealed class ContainerHost : PSHost
     public override CultureInfo CurrentUICulture => CultureInfo.CurrentUICulture;
     public override PSHostUserInterface UI => _ui;
     public override void SetShouldExit(int exitCode) { }
-    public override void EnterNestedPrompt() => throw new PSNotSupportedException("A contained module cannot open a nested prompt.");
-    public override void ExitNestedPrompt() => throw new PSNotSupportedException("A contained module cannot close a nested prompt.");
+    public override void EnterNestedPrompt() => throw new PSNotSupportedException("A contained module cannot open a nested prompt (EnterNestedPrompt). Ask with Read-Host or $Host.UI.PromptForChoice instead.");
+    public override void ExitNestedPrompt() => throw new PSNotSupportedException("A contained module cannot close a nested prompt (ExitNestedPrompt), because it cannot have opened one. Use return or exit to end the command.");
     public override void NotifyBeginApplication() { }
     public override void NotifyEndApplication() { }
 }
@@ -122,5 +122,5 @@ internal sealed class ContainerRawUI : PSHostRawUserInterface
     public override void SetBufferContents(Coordinates origin, BufferCell[,] contents) { }
     public override void SetBufferContents(Rectangle rectangle, BufferCell fill) { }
     public override void ScrollBufferContents(Rectangle source, Coordinates destination, Rectangle clip, BufferCell fill) { }
-    public override BufferCell[,] GetBufferContents(Rectangle rectangle) => throw new PSNotSupportedException("A contained module cannot read the screen.");
+    public override BufferCell[,] GetBufferContents(Rectangle rectangle) => throw new PSNotSupportedException("A contained module cannot read the screen (GetBufferContents). Keep in a variable what you need again.");
 }

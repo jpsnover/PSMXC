@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Globalization;
 
 namespace Microsoft.PowerShell.Mxc.ProxyGeneration;
@@ -18,14 +19,14 @@ internal static class Names
 
     public static string Require(NamePattern pattern, string? value, string where)
     {
-        if (value is null || !pattern.IsMatch(value)) throw ProxyMetadata.Bad(where, $"{Show(value)} is not an allowed name");
+        if (value is null || !pattern.IsMatch(value)) throw ProxyMetadata.Bad(where, $"{Show(value)} is not an allowed name, which has {pattern}");
         return value;
     }
 
     /// <summary>Text that ends up inside a quoted literal, such as a ValidateSet value: one visible line, no controls or invisible characters.</summary>
     public static string RequireText(string? value, string where)
     {
-        if (value is null || value.Length > 512 || !value.All(IsPlain)) throw ProxyMetadata.Bad(where, $"{Show(value)} is not plain text");
+        if (value is null || value.Length > 512 || !value.All(IsPlain)) throw ProxyMetadata.Bad(where, $"{Show(value)} is not plain text: at most 512 characters, all visible, on one line");
         return value;
     }
 
@@ -36,6 +37,15 @@ internal static class Names
     /// <summary>A refused value for an error message: shortened, with anything unusual masked.</summary>
     public static string Show(string? value) =>
         value is null ? "a missing value" : "'" + string.Concat(value.Take(60).Select(c => c is >= ' ' and < (char)127 ? c : '?')) + (value.Length > 60 ? "..." : "") + "'";
+
+    /// <summary>A refused setting for an error message.</summary>
+    public static string ShowValue(object? value) => ReferenceEquals(value, StaticManifest.Unknown) ? "a computed value" : value switch
+    {
+        null => "null", string s => Show(s), bool b => b ? "true" : "false", IDictionary => "an object", IEnumerable => "a list", _ => Show(value.ToString()),
+    };
+
+    /// <summary>The message of another error, to go on with inside a sentence.</summary>
+    public static string Clause(string message) => message.TrimEnd().TrimEnd('.');
 
     public static bool IsPathParameter(string name) =>
         name.Equals("Path", StringComparison.OrdinalIgnoreCase) || name.Equals("LiteralPath", StringComparison.OrdinalIgnoreCase)
@@ -73,6 +83,9 @@ internal sealed class NamePattern
     private readonly string _punctuation;
     private readonly int _max;
     public NamePattern(bool digitFirst, string punctuation, int max = 128) { _digitFirst = digitFirst; _punctuation = punctuation; _max = max; }
+
+    /// <summary>The rule in words, for error messages.</summary>
+    public override string ToString() => $"1 to {_max} ASCII letters, digits or characters of '_{_punctuation.Replace("_", "")}' and starts with a letter{(_digitFirst ? ", a digit" : "")} or '_'";
 
     public bool IsMatch(string s)
     {

@@ -75,11 +75,15 @@ public sealed class ProxyCacheEntry
     /// Reads mxc.json. Returns null when it is missing or not readable as such, or when a link leads to any part of a
     /// cache entry. Every reader of the cache comes through here first.
     /// </summary>
-    internal static ProxyCacheEntry? TryRead(string folder)
+    internal static ProxyCacheEntry? TryRead(string folder) => TryRead(folder, out _);
+
+    /// <param name="why">For null: what is wrong, as the end of a sentence.</param>
+    internal static ProxyCacheEntry? TryRead(string folder, out string why)
     {
+        why = "";
         try
         {
-            if (CacheLinks.Find(folder) is not null) return null;
+            if (CacheLinks.Find(folder) is { } link) { why = $"{link} is a link"; return null; }
             using var doc = JsonDocument.Parse(File.ReadAllBytes(System.IO.Path.Combine(folder, ProxyCache.InfoFile)), new JsonDocumentOptions { MaxDepth = 8 });
             var r = doc.RootElement;
             string S(string n) => r.GetProperty(n).GetString() ?? "";
@@ -89,7 +93,7 @@ public sealed class ProxyCacheEntry
             var files = new List<FileHash>();
             foreach (var f in r.GetProperty("files").EnumerateObject()) files.Add(new(f.Name, f.Value.GetString() ?? ""));
             var name = S("name");
-            if (!Names.Module.IsMatch(name)) return null;
+            if (!Names.Module.IsMatch(name)) { why = $"{ProxyCache.InfoFile} names the module {Names.Show(name)}"; return null; }
             return new ProxyCacheEntry
             {
                 Path = folder, Name = name, Version = Version.Parse(S("version")), Key = S("key"), PolicyName = S("policyName"), PolicyHash = S("policyHash"),
@@ -99,7 +103,11 @@ public sealed class ProxyCacheEntry
                 ComputedMembers = computed, Files = files,
             };
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or KeyNotFoundException or InvalidOperationException or FormatException or ArgumentException or OverflowException) { return null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or KeyNotFoundException or InvalidOperationException or FormatException or ArgumentException or OverflowException)
+        {
+            why = $"{ProxyCache.InfoFile} can't be read ({Names.Clause(e.Message)})";
+            return null;
+        }
     }
 }
 
@@ -190,48 +198,55 @@ public static class ProxyCache
     /// Opens an entry for loading: every file is checked against its recorded hash and stays open, so it cannot change
     /// between the check and the load. False when there is no entry or any file differs.
     /// </summary>
-    internal static bool TryOpen(string folder, string key, [NotNullWhen(true)] out LockedEntry? locked)
+    /// <param name="why">For false: what is wrong, as the end of a sentence.</param>
+    internal static bool TryOpen(string folder, string key, [NotNullWhen(true)] out LockedEntry? locked, out string why)
     {
         locked = null;
-        var entry = ProxyCacheEntry.TryRead(folder);
-        if (entry is null || entry.Key != key || entry.GeneratorVersion != ProxyGenerator.Version) return false;
+        var entry = ProxyCacheEntry.TryRead(folder, out why);
+        if (entry is null) return false;
+        if (entry.Key != key || entry.GeneratorVersion != ProxyGenerator.Version) { why = $"{InfoFile} belongs to another proxy"; return false; }
         var files = new List<SafeFileHandle>();
         try
         {
             var names = new HashSet<string>(StringComparer.Ordinal);
             foreach (var f in entry.Files) names.Add(f.File);
-            if (!names.Contains(entry.Name + ".psd1") || !names.Contains(entry.Name + ".proxy.psm1") || !names.Contains(MetadataFile)) return false;
+            if (!names.Contains(entry.Name + ".psd1") || !names.Contains(entry.Name + ".proxy.psm1") || !names.Contains(MetadataFile)) { why = $"{InfoFile} does not list all of its files"; return false; }
             foreach (var (file, hash) in entry.Files)
             {
                 var path = Path.GetFullPath(Path.Combine(folder, file));
-                if (!ModuleSource.IsUnder(path, folder)) return false;
+                if (!ModuleSource.IsUnder(path, folder)) { why = $"{InfoFile} lists {Names.Show(file)}, which is outside the folder"; return false; }
                 var f = File.OpenHandle(path);
                 files.Add(f);
-                if (Convert.ToHexString(FileHasher.Hash(f)) != hash) return false;
+                if (Convert.ToHexString(FileHasher.Hash(f)) != hash) { why = $"{Names.Show(file)} was changed"; return false; }
             }
             locked = new LockedEntry(entry, files);
             return true;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { why = $"a file can't be read ({Names.Clause(e.Message)})"; return false; }
         finally { if (locked is null) foreach (var f in files) f.Dispose(); }
     }
 
     /// <summary>The metadata document of an entry whose other files may be damaged, or of a folder shipped by a module author, or null when that is damaged too.</summary>
-    internal static string? TryReadMetadata(string folder, string? expectedFilesHash = null, string? languageMode = null)
+    internal static string? TryReadMetadata(string folder, string? expectedFilesHash = null, string? languageMode = null) => ReadMetadata(folder, expectedFilesHash, languageMode, out _);
+
+    /// <param name="why">For null: what is wrong, as the end of a sentence.</param>
+    internal static string? ReadMetadata(string folder, string? expectedFilesHash, string? languageMode, out string why)
     {
         try
         {
-            var entry = ProxyCacheEntry.TryRead(folder);
-            if (entry is null || (expectedFilesHash is not null && entry.FilesHash != expectedFilesHash) || (languageMode is not null && entry.LanguageMode != languageMode)) return null;
+            var entry = ProxyCacheEntry.TryRead(folder, out why);
+            if (entry is null) return null;
+            if (expectedFilesHash is not null && entry.FilesHash != expectedFilesHash) { why = "the module's files are not the ones it was made from"; return null; }
+            if (languageMode is not null && entry.LanguageMode != languageMode) { why = $"it was made for {Names.Show(entry.LanguageMode)}, not {languageMode}"; return null; }
             var path = Path.Combine(folder, MetadataFile);
-            if (new FileInfo(path).Length > ProxyMetadata.MaxDocumentChars) return null;
+            if (new FileInfo(path).Length > ProxyMetadata.MaxDocumentChars) { why = $"{MetadataFile} is larger than {ProxyMetadata.MaxDocumentChars} bytes"; return null; }
             var bytes = File.ReadAllBytes(path);
-            if (entry.Files.FirstOrDefault(f => f.File == MetadataFile)?.Hash != Convert.ToHexString(SHA256.HashData(bytes))) return null;
+            if (entry.Files.FirstOrDefault(f => f.File == MetadataFile)?.Hash != Convert.ToHexString(SHA256.HashData(bytes))) { why = $"{MetadataFile} was changed"; return null; }
             var json = Encoding.UTF8.GetString(bytes);
             ProxyMetadata.Parse(json); // throws when it is not valid
             return json;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or MxcException) { return null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or MxcException) { why = $"{MetadataFile} can't be used ({Names.Clause(e.Message)})"; return null; }
     }
 
     /// <summary>
@@ -240,9 +255,11 @@ public static class ProxyCache
     /// </summary>
     internal static void Write(string folder, ModuleSource module, string metadataJson, ProxyKeyInputs inputs, string policyName, bool isPrivate = true)
     {
-        var metadata = ProxyMetadata.Parse(metadataJson);
+        ProxyMetadata metadata;
+        try { metadata = ProxyMetadata.Parse(metadataJson); }
+        catch (MxcException e) { throw new MxcException(e.ErrorId, $"No proxy was made for {module.Name} {module.Version} ({module.Path}). {e.Message}", e.Field, e.Policy, e); }
         if (!metadata.Name.Equals(module.Name, StringComparison.OrdinalIgnoreCase) || metadata.Version != module.Version)
-            throw new MxcException("MxcMetadataInvalid", $"The metadata describes {metadata.Name} {metadata.Version}, not {module.Name} {module.Version}.", "module");
+            throw new MxcException("MxcMetadataInvalid", $"No proxy was made for {module.Name} {module.Version}: in its container the module says that it is {metadata.Name} {metadata.Version}. Check the file name and the ModuleVersion of {module.Path}.", "module");
         var xml = DeclarativeData.Split(module.FormatFiles, module.TypeFiles, inputs.ExcludedTypes.ToHashSet(StringComparer.OrdinalIgnoreCase));
         var help = HelpFiles.Build(module.Base, metadata);
 
@@ -293,8 +310,8 @@ public static class ProxyCache
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                if (ProxyCacheEntry.TryRead(folder) is { } other && TryOpen(folder, other.Key, out var locked) && Path.GetFileName(folder) == other.Key) { locked.Dispose(); return; }
-                if (attempt == 20) throw new MxcException("MxcProxyCacheWrite", $"The proxy could not be written to {folder}: {e.Message}", inner: e);
+                if (ProxyCacheEntry.TryRead(folder) is { } other && TryOpen(folder, other.Key, out var locked, out _) && Path.GetFileName(folder) == other.Key) { locked.Dispose(); return; }
+                if (attempt == 20) throw new MxcException("MxcProxyCacheWrite", $"The proxy could not be written to {folder} in {attempt + 1} attempts: {Names.Clause(e.Message)}. Check that you may write there and that no other program has a file in that folder open.", inner: e);
                 Thread.Sleep(25);
             }
         }
@@ -384,13 +401,14 @@ public static class ProxyCache
     {
         folder = Path.GetFullPath(folder);
         if (!ModuleSource.IsUnder(folder, Root) || Path.GetRelativePath(Root, folder).Split(Path.DirectorySeparatorChar).Length != 3)
-            throw new MxcException("MxcProxyCachePath", $"{folder} is not an entry of the proxy cache.");
+            throw new MxcException("MxcProxyCachePath", $"Nothing was deleted: {folder} is not an entry of the proxy cache in {Root}. Get-MxcProxyCache lists the entries.");
         CacheLinks.RefuseAbove(folder);
         CacheLinks.Delete(folder);
         for (var parent = Path.GetDirectoryName(folder)!; ModuleSource.IsUnder(parent, Root); parent = Path.GetDirectoryName(parent)!)
         {
             if (Directory.EnumerateFileSystemEntries(parent).Any()) break;
-            try { Directory.Delete(parent); } catch (IOException) { break; }
+            try { Directory.Delete(parent); }
+            catch (IOException) { break; } // Another process has just put an entry there, so the folder is needed.
         }
     }
 }
@@ -410,21 +428,26 @@ internal sealed class LockedEntry : IDisposable
 /// </summary>
 internal sealed class OpeningEntry : IDisposable
 {
-    private readonly Task<LockedEntry?> _task;
+    private readonly Task<(LockedEntry? Entry, string Why)> _task;
     private bool _taken;
-    public OpeningEntry(string folder, string key) => _task = Task.Run(() => ProxyCache.TryOpen(folder, key, out var entry) ? entry : null);
+    public OpeningEntry(string folder, string key) => _task = Task.Run(() => { ProxyCache.TryOpen(folder, key, out var entry, out var why); return (entry, why); });
 
     /// <summary>Waits for the checks. Null when there is no entry or any file differs. The caller disposes the entry.</summary>
-    public LockedEntry? Take()
+    /// <param name="why">For null: what is wrong, as the end of a sentence.</param>
+    public LockedEntry? Take(out string why)
     {
         _taken = true;
-        return _task.GetAwaiter().GetResult();
+        (var entry, why) = _task.GetAwaiter().GetResult();
+        return entry;
     }
 
     public void Dispose()
     {
         if (_taken) return;
-        try { _task.GetAwaiter().GetResult()?.Dispose(); }
-        catch (Exception) { } // nobody asked for the result
+        try { _task.GetAwaiter().GetResult().Entry?.Dispose(); }
+        catch (Exception)
+        {
+            // Nobody asked for the result: the import ended before it needed the entry, and reports its own error.
+        }
     }
 }

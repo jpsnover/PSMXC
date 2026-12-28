@@ -42,7 +42,7 @@ internal sealed class ServerConnection : IDisposable
                 import.AddCommand("Microsoft.PowerShell.Core\\Import-Module").AddParameter("Name", ServerLaunch.Assembly(request.Policy)).AddParameter("ErrorAction", "Stop");
                 var done = import.BeginInvoke();
                 if (!done.AsyncWaitHandle.WaitOne(MxcRemotingService.OpenTimeout))
-                    throw new MxcException("MxcServerNotResponding", $"The contained PowerShell server for MXC policy '{request.Policy}' did not become ready.", null, request.Policy);
+                    throw ContainerFault.NotResponding(request.Policy, "did not become ready");
                 import.EndInvoke(done);
             }
             return new ServerConnection(server, runspace, new StartTimes(launch, connect, Lap()));
@@ -57,8 +57,13 @@ internal sealed class ServerConnection : IDisposable
 
     public void Dispose()
     {
-        try { Server.Process?.Dispose(); } catch (Exception) { }
+        try { Server.Process?.Dispose(); }
+        catch (Exception) { /* Dispose must not throw. A container that could not be ended is still in Get-MxcContainer. */ }
         // The process is gone already, so this only lets go of the client's half.
-        ThreadPool.QueueUserWorkItem(_ => { try { Runspace.Dispose(); } catch (Exception) { } });
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try { Runspace.Dispose(); }
+            catch (Exception) { /* On a pool thread, where it would end the host. */ }
+        });
     }
 }

@@ -27,7 +27,7 @@ internal sealed partial class ImportDecision
     {
         (_session, _machine) = (session, machine);
         if (userRules is not null)
-            _user = MachineContainment.ParseRules(userRules, (why, e) => new MxcException("MxcDefaultPolicyInvalid", $"$PSModuleMxcPolicy can't be used, so no module is imported: {why}.", "PSModuleMxcPolicy", inner: e)).ToList();
+            _user = MachineContainment.ParseUserRules(userRules);
     }
 
     public ImportPlan ForName(string name, Version? minimum = null, Version? maximum = null, Version? required = null, Guid? guid = null)
@@ -46,7 +46,7 @@ internal sealed partial class ImportDecision
             return new(false, null);
         }
         if (WildcardPattern.ContainsWildcardCharacters(name) && files.Select(static f => Path.ChangeExtension(f, null)).Distinct(ModuleSource.PathComparer).Count() > 1)
-            throw Undecided($"{Names.Show(name)} was not imported: it matches several modules, and one of them must be contained. Import them by their full names.");
+            throw Undecided($"{Names.Show(name)} was not imported: it matches several modules, of which {string.Join(", ", files.Where((_, i) => contained[i]).Select(static f => Path.GetFileNameWithoutExtension(f)).Distinct(StringComparer.OrdinalIgnoreCase))} must be contained. Import them one by one, by their full names.");
         // Some or all must be contained, so the file has to be certain: it is chosen here, and exactly that one is loaded.
         for (var i = 0; i < files.Count; i++)
         {
@@ -55,8 +55,11 @@ internal sealed partial class ImportDecision
             CheckLoadedWith(files[i]);
             return new(false, files[i]);
         }
-        throw new MxcException("MxcModuleNotFound", $"No module '{name}' that fits was found. Check the name, the version and PSModulePath.");
+        throw NotFound(name, minimum, maximum, required, guid);
     }
+
+    internal static MxcException NotFound(string name, Version? minimum, Version? maximum, Version? required, Guid? guid) =>
+        ModuleSource.NotFound(name, ModuleLookup.IsRooted(name) ? name : null, null, minimum, maximum, required, guid);
 
     /// <summary>For a module that is known by its file, such as a PSModuleInfo.</summary>
     public ImportPlan ForFile(string path)
@@ -140,7 +143,7 @@ internal sealed partial class ImportDecision
         if (!IsManifest(file) || IsOurs(file) || !_checked.Add(file) || !LoadsModules().IsMatch(File.ReadAllText(file))) return;
         var module = ModuleSource.ForDecision(file);
         if (HasRules && !IsInBox(file) && (module.HasComputedModules || module.Unreadable is not null))
-            throw Undecided($"{module.Name} was not imported: a rule may require containment for the modules it loads, but its manifest does not name them as constant data.");
+            throw Undecided($"{module.Name} was not imported: a rule may require containment for the modules it loads, but {file} does not name them as constant data. Write RequiredModules, NestedModules and RootModule there as constants, or import {module.Name} with -MxcPolicy.");
         foreach (var name in module.Outside)
         {
             var from = name.StartsWith('.') ? Path.Combine(module.Base, name) : name;

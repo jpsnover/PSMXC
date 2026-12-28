@@ -28,15 +28,17 @@ public sealed class ExportMxcPolicyCommand : MxcPolicyCmdlet
         if (Directory.Exists(path))
         {
             if (policy.Name is null || !PolicyStore.IsName(policy.Name))
-                Fail("MxcPolicyName", "The policy has no name usable as a file name; give a file path.", target: policy);
+                Fail("MxcPolicyName", $"The policy has no name usable as a file name to write into '{path}'",
+                    "Give the path of a file, such as name.mxc.json, instead of the folder.", target: policy);
             path = System.IO.Path.Combine(path, policy.Name + ".mxc.json");
         }
         else if (!path.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) path += ".mxc.json";
 
         var sidecar = PolicyFile.SidecarPath(path);
-        if (!_written.Add(path)) Fail("MxcPolicyExists", $"Two policies would be written to '{path}'.", target: policy);
+        if (!_written.Add(path)) Fail("MxcPolicyExists", $"Two policies would be written to '{path}'",
+            "Give each policy its own name, or export them one at a time to different files.", target: policy);
         if (!Force && (File.Exists(path) || File.Exists(sidecar)))
-            Fail("MxcPolicyExists", $"'{path}' or its sidecar already exists. Use -Force to replace it.", target: policy);
+            Fail("MxcPolicyExists", $"'{path}' or its sidecar already exists", "Use -Force to replace it, or give another path.", target: policy);
         if (!ShouldProcess(path, "Write MXC policy")) return;
         Guard(() => PolicyFile.Save(policy, path), policy);
         if (PassThru)
@@ -57,21 +59,34 @@ public sealed class ImportMxcPolicyCommand : MxcPolicyCmdlet
 
     protected override void ProcessRecord()
     {
+        const string Next = "Give the path of a .mxc.json file on a drive of this machine.";
         foreach (var item in Path)
         {
             var files = new List<string>();
+            MxcException? missing = null;
             try
             {
                 var resolved = SessionState.Path.GetResolvedProviderPathFromPSPath(item, out var provider);
-                if (provider.Name != "FileSystem") Fail("MxcPolicyNotFound", $"'{item}' is not a file system path.", target: item);
-                files.AddRange(resolved);
+                if (provider.Name != "FileSystem") missing = Error("MxcPolicyNotFound", $"'{item}' is not a file system path", Next, target: item);
+                else files.AddRange(resolved);
             }
-            catch (ItemNotFoundException) { Fail("MxcPolicyNotFound", $"There is no policy file '{item}'.", target: item); }
+            catch (ItemNotFoundException e) { missing = Error("MxcPolicyNotFound", $"There is no policy file '{item}'", "Check the path.", target: item, inner: e); }
 
             // A wildcard also matches the sidecars; they are read with their policy.
             if (WildcardPattern.ContainsWildcardCharacters(item))
                 files.RemoveAll(f => f.EndsWith(".ps.json", StringComparison.OrdinalIgnoreCase));
-            foreach (var file in files) WriteObject(Guard(() => MxcPolicyService.FromFile(file, WriteWarning), file));
+
+            // One file asked for is all or nothing. Of several, one that cannot be read does not lose the others.
+            if (!MyInvocation.ExpectingInput && Path.Length == 1 && files.Count <= 1)
+            {
+                if (missing is not null) Fail(missing, item);
+                foreach (var file in files) WriteObject(Guard(() => MxcPolicyService.FromFile(file, WriteWarning), file));
+            }
+            else
+            {
+                if (missing is not null) Attempt(item, () => throw missing);
+                foreach (var file in files) Attempt(file, () => WriteObject(MxcPolicyService.FromFile(file, WriteWarning)));
+            }
         }
     }
 }
@@ -99,18 +114,19 @@ public sealed class RegisterMxcPolicyCommand : MxcPolicyCmdlet
     {
         var policy = Guard(() => ResolvePolicy(Policy), Policy);
         var name = Name ?? policy.Name;
-        if (name is null) Fail("MxcPolicyName", "The policy has no name; give -Name.", target: policy);
+        if (name is null) Fail("MxcPolicyName", "The policy has no name", "Give -Name.", target: policy);
         if (!PolicyStore.IsName(name!))
-            Fail("MxcPolicyName", $"'{name}' is not a policy name: use letters, digits, '.', '_' and '-'.", "name", policy);
+            Fail("MxcPolicyName", $"'{name}' is not a policy name", "Use letters, digits, '.', '_' and '-' in -Name.", "name", policy);
         policy.Name = name;
 
         var other = Scope == MxcPolicyScope.CurrentUser ? MxcPolicyScope.AllUsers : MxcPolicyScope.CurrentUser;
         var shadow = Guard(() => PolicyStore.Find(name!, other), policy) is not null;
         if (shadow && Scope == MxcPolicyScope.CurrentUser && !Force)
-            Fail("MxcPolicyExists", $"A machine policy named '{name}' exists and takes precedence. Use -Force to register a user policy that name lookup will ignore.", target: policy);
+            Fail("MxcPolicyExists", $"A machine policy named '{name}' exists and takes precedence",
+                "Choose another -Name, or use -Force to register a user policy that name lookup will ignore.", target: policy);
         var existing = Guard(() => PolicyStore.Find(name!, Scope), policy);
         if (existing is not null && !Force)
-            Fail("MxcPolicyExists", $"A {Scope} policy named '{name}' is already registered. Use -Force to replace it.", target: policy);
+            Fail("MxcPolicyExists", $"A {Scope} policy named '{name}' is already registered", "Use -Force to replace it, or choose another -Name.", target: policy);
 
         if (!ShouldProcess($"{name} ({Scope})", "Register MXC policy")) return;
         if (shadow)
@@ -154,20 +170,22 @@ public sealed class GetMxcPolicyCommand : MxcPolicyCmdlet
                 var hits = patterns.Where(p => p.Pattern.IsMatch(name)).ToList();
                 if (hits.Count == 0) continue;
                 foreach (var hit in hits) matched.Add(hit.Text);
-                MxcPolicy policy;
-                try { policy = PolicyFile.Load(path); }
-                catch (MxcException e) { WriteError(ToError(e, path)); continue; }
-                policy.Name = name;
-                var output = new PSObject(policy);
-                output.Properties.Add(new PSNoteProperty("Scope", scope));
-                output.Properties.Add(new PSNoteProperty("Path", path));
-                WriteObject(output);
+                Attempt(path, () =>
+                {
+                    var policy = PolicyFile.Load(path);
+                    policy.Name = name;
+                    var output = new PSObject(policy);
+                    output.Properties.Add(new PSNoteProperty("Scope", scope));
+                    output.Properties.Add(new PSNoteProperty("Path", path));
+                    WriteObject(output);
+                });
             }
         }
 
         foreach (var (text, _) in patterns)
             if (!matched.Contains(text) && !WildcardPattern.ContainsWildcardCharacters(text))
-                WriteError(ToError(new MxcException("MxcPolicyNotFound", $"There is no registered policy named '{text}'."), text));
+                Attempt(text, () => throw new MxcException("MxcPolicyNotFound",
+                    $"There is no registered policy named '{text}'. Get-MxcPolicy without a name lists the registered ones."));
     }
 }
 
@@ -183,19 +201,14 @@ public sealed class UnregisterMxcPolicyCommand : MxcPolicyCmdlet
     protected override void ProcessRecord()
     {
         foreach (var name in Name)
-        {
-            var path = PolicyStore.IsName(name) ? Guard(() => PolicyStore.Find(name, Scope), name) : null;
-            if (path is null)
+            Attempt(name, () =>
             {
-                WriteError(ToError(new MxcException("MxcPolicyNotFound", $"There is no {Scope} policy named '{name}'."), name));
-                continue;
-            }
-            if (!ShouldProcess($"{name} ({Scope})", "Unregister MXC policy")) continue;
-            Guard(() =>
-            {
+                var path = (PolicyStore.IsName(name) ? PolicyStore.Find(name, Scope) : null)
+                    ?? throw new MxcException("MxcPolicyNotFound",
+                        $"There is no {Scope} policy named '{name}', so nothing was unregistered. Check the name and -Scope with Get-MxcPolicy.");
+                if (!ShouldProcess($"{name} ({Scope})", "Unregister MXC policy")) return;
                 File.Delete(path);
                 File.Delete(PolicyFile.SidecarPath(path));
-            }, name);
-        }
+            });
     }
 }

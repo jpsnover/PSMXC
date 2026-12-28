@@ -49,7 +49,8 @@ internal sealed class Operation
         foreach (var stage in Stages)
         {
             if (stage is null) continue;
-            try { stage.Clean(); } catch (Exception) { }
+            try { stage.Clean(); }
+            catch (Exception) { /* How the command ended is decided by now, and one clean block must not keep the others from running. */ }
             stage.Dispose();
         }
         Stages = Array.Empty<SteppablePipeline?>();

@@ -26,7 +26,12 @@ internal sealed class MxcSessionService : IMxcSessionService
                 if (!options.Dedicated) _shared[key] = session;
             }
         }
-        if (options.Start != MxcStart.Lazy) _ = Task.Run(() => { try { session.EnsureStarted(); } catch (MxcException) { } }); // the first call reports it
+        if (options.Start != MxcStart.Lazy)
+            _ = Task.Run(() =>
+            {
+                try { session.EnsureStarted(); }
+                catch (MxcException) { /* The first call reports it. */ }
+            });
         return session;
     }
 

@@ -39,14 +39,17 @@ public sealed class InvokeMxcPipelineCommand : PSCmdlet, IDisposable
             var feeds = elements[0] is CommandExpressionAst;
             if (elements[0] is CommandExpressionAst leading)
             {
-                if (MyInvocation.ExpectingInput) throw Refuse("MxcPipelineInputAmbiguous", "The block starts with an expression, so it cannot also take pipeline input.");
-                if (leading.Redirections.Count > 0) throw Refuse("MxcPipelineNotSupported", "A redirection cannot be used inside the block.");
+                if (MyInvocation.ExpectingInput) throw Refuse("MxcPipelineInputAmbiguous",
+                    $"the block starts with the expression '{PureFilters.Short(leading)}' and also gets pipeline input, so its first command would have two inputs", "Remove one of the two.");
+                if (leading.Redirections.Count > 0) throw Refuse("MxcPipelineNotSupported",
+                    $"the expression that starts the block has the redirection '{leading.Redirections[0].Extent.Text}'", "Put the redirection after the block, on Invoke-MxcPipeline.");
                 feed = Evaluate(leading.Expression);
                 elements.RemoveAt(0);
-                if (elements.Count == 0) throw Refuse("MxcPipelineNotSupported", "The block calls no command.");
+                if (elements.Count == 0) throw Refuse("MxcPipelineNotSupported", $"the block has only the expression '{PureFilters.Short(leading)}' and calls no command",
+                    "Pipe it to a command of a contained module.");
             }
 
-            var calls = elements.Select(e => Resolve((CommandAst)e)).ToList();
+            var calls = elements.Select(e => Resolve((CommandAst)e, pipeline.PipelineElements.IndexOf(e) + 1)).ToList();
             var session = FindSession(calls);
             var stages = calls.Select(c => ToStage(c, session)).ToArray();
             var owners = stages.Select(_ => StageOwner.Of(this, this, named: false)).ToArray();
@@ -110,52 +113,81 @@ public sealed class InvokeMxcPipelineCommand : PSCmdlet, IDisposable
         }
     }
 
-    private static MxcException Refuse(string id, string message) => new(id, message);
+    /// <summary>For what is found before anything has been sent.</summary>
+    private static MxcException Refuse(string id, string problem, string next, Exception? inner = null) =>
+        new(id, $"Invoke-MxcPipeline did not start the pipeline: {problem}. {next}", inner: inner);
 
     private PipelineAst SinglePipeline()
     {
-        if (ScriptBlock.Ast is ScriptBlockAst { ParamBlock: null, BeginBlock: null, ProcessBlock: null, DynamicParamBlock: null,
+        if (ScriptBlock.Ast is ScriptBlockAst { ParamBlock: null, BeginBlock: null, ProcessBlock: null, CleanBlock: null, DynamicParamBlock: null,
                 EndBlock: { Traps: null or { Count: 0 }, Statements: [PipelineAst { Background: false } pipeline] } })
         {
             return pipeline;
         }
-        throw Refuse("MxcPipelineNotSupported", "The script block must be exactly one pipeline, without param, assignments or other statements.");
+        throw Refuse("MxcPipelineNotSupported", WhyNotSingle(ScriptBlock.Ast), "Pass one pipeline and nothing else, such as { Get-Widget | Set-Widget }, and do the rest outside the block.");
     }
 
-    private sealed record Call(CommandAst Ast, CommandInfo Command, ProxyInfo? Proxy);
+    private static string WhyNotSingle(Ast block) => block switch
+    {
+        not ScriptBlockAst => "the script block is the body of a function",
+        ScriptBlockAst { ParamBlock: not null } => "the block has a param block",
+        ScriptBlockAst { EndBlock: null } or ScriptBlockAst { BeginBlock: not null } or ScriptBlockAst { ProcessBlock: not null } or ScriptBlockAst { CleanBlock: not null } or ScriptBlockAst { DynamicParamBlock: not null } =>
+            "the block has a begin, process, clean or dynamicparam block",
+        ScriptBlockAst { EndBlock.Traps.Count: > 0 } => "the block has a trap",
+        ScriptBlockAst { EndBlock.Statements: { Count: not 1 } statements } => $"the block has {statements.Count} statements",
+        ScriptBlockAst { EndBlock.Statements: [var only] } => $"the statement in the block on line {only.Extent.StartLineNumber} is " + only switch
+        {
+            AssignmentStatementAst => "an assignment",
+            PipelineChainAst { Background: false } => "a chain with && or ||",
+            PipelineAst or PipelineChainAst => "started in the background with &",
+            _ => "not a pipeline",
+        },
+    };
 
-    private Call Resolve(CommandAst ast)
+    /// <param name="Stage">Which command of the block it is, from 1, as an error message names it.</param>
+    private sealed record Call(CommandAst Ast, CommandInfo Command, ProxyInfo? Proxy, string Stage);
+
+    private Call Resolve(CommandAst ast, int position)
     {
         var name = ast.GetCommandName();
-        if (name is null || ast.InvocationOperator == TokenKind.Dot) throw Refuse("MxcPipelineNotSupported", $"'{ast.CommandElements[0].Extent.Text}' is not a command name.");
-        if (ast.Redirections.Count > 0) throw Refuse("MxcPipelineNotSupported", $"{name}: redirect Invoke-MxcPipeline itself, not a command inside the block.");
-        if (ast.CommandElements.Any(static e => e is VariableExpressionAst { Splatted: true })) throw Refuse("MxcPipelineNotSupported", $"{name}: arguments cannot be splatted inside the block.");
+        var stage = $"stage {position} ({name ?? PureFilters.Short(ast.CommandElements[0])})";
+        if (name is null) throw Refuse("MxcPipelineNotSupported", $"{stage} does not name its command in the text", "Write the command's name there.");
+        if (ast.InvocationOperator == TokenKind.Dot) throw Refuse("MxcPipelineNotSupported", $"{stage} is called with the dot operator", $"Remove the dot before {name}.");
+        if (ast.Redirections.Count > 0) throw Refuse("MxcPipelineNotSupported", $"{stage} has the redirection '{ast.Redirections[0].Extent.Text}'", "Put the redirection after the block, on Invoke-MxcPipeline.");
+        if (ast.CommandElements.FirstOrDefault(static e => e is VariableExpressionAst { Splatted: true }) is { } splat)
+            throw Refuse("MxcPipelineNotSupported", $"{stage} gets its arguments from {splat.Extent.Text}", "Write each parameter out, with its value.");
         var command = _resolver.Resolve(name);
         for (var hops = 0; command is AliasInfo alias && hops < 8; hops++) command = alias.ResolvedCommand;
-        if (ProxyInfo.Find(command) is { } proxy) return new Call(ast, command!, proxy);
+        if (ProxyInfo.Find(command) is { } proxy) return new Call(ast, command!, proxy, stage);
         // Only the engine's own commands are sure to exist in the container under the same name.
-        if (command is CmdletInfo { ModuleName: "Microsoft.PowerShell.Core" or "Microsoft.PowerShell.Utility" or "Microsoft.PowerShell.Management" }) return new Call(ast, command, null);
-        throw Refuse("MxcCommandNotContained", $"{name} is neither a command of a contained module nor a built-in command, so it cannot run in the container.");
+        if (command is CmdletInfo { ModuleName: "Microsoft.PowerShell.Core" or "Microsoft.PowerShell.Utility" or "Microsoft.PowerShell.Management" }) return new Call(ast, command, null, stage);
+        if (command is null) throw Refuse("MxcCommandNotContained", $"{stage} was not found", $"Check the name, or import its module with Import-MxcModule.");
+        throw Refuse("MxcCommandNotContained", $"{stage} is a {command.CommandType} that exists only here{(string.IsNullOrEmpty(command.ModuleName) ? "" : $", from the module {command.ModuleName}")}",
+            "Import its module with Import-MxcModule, or move the command out of the block.");
     }
 
     private IMxcSession FindSession(List<Call> calls)
     {
-        var bindings = calls.Where(static c => c.Proxy is not null).Select(c => (Name: c.Command.Name, c.Proxy!.Binding)).ToList();
+        var bindings = calls.Where(static c => c.Proxy is not null).Select(static c => (Name: c.Stage, c.Proxy!.Binding, c.Proxy.Attribute.Module)).ToList();
         foreach (var name in Module)
         {
             var loaded = InvokeCommand.InvokeScript(SessionState, ScriptBlock.Create("Microsoft.PowerShell.Core\\Get-Module -Name $args[0]"), name);    // in the caller's scope: declare nothing
             var binding = loaded.Select(static m => MxcProxyModules.Find(m.BaseObject as PSModuleInfo)).FirstOrDefault(static b => b is not null)
-                ?? throw Refuse("MxcModuleNotContained", $"No contained module named {name} is loaded. Import it with Import-MxcModule.");
-            bindings.Add((name, binding));
+                ?? throw Refuse("MxcModuleNotContained", $"the module {name}, given with -Module, is {(loaded.Count == 0 ? "not loaded" : "loaded, but does not run in a container")}",
+                    $"Import it with Import-MxcModule {name} and the policy it needs.");
+            bindings.Add(($"the module {name}", binding, name));
         }
         IMxcSession? session = null;
-        foreach (var (name, binding) in bindings)
+        foreach (var (name, binding, module) in bindings)
         {
-            if (binding is null) throw Refuse("MxcProxyNotBound", $"{name} is not connected to a container. Import its module with Import-MxcModule.");
+            if (binding is null) throw Refuse("MxcProxyNotBound", $"{name} is not connected to a container", $"Import it with Import-MxcModule {module} and the policy it needs.");
             session ??= binding.Session;
-            if (!ReferenceEquals(session, binding.Session)) throw Refuse("MxcPipelineSessions", $"{name} belongs to session {binding.Session.Name}, and the rest of the pipeline to {session.Name}. One pipeline runs in one container.");
+            if (!ReferenceEquals(session, binding.Session)) throw Refuse("MxcPipelineSessions",
+                $"{name} runs in session '{binding.Session.Name}' ({binding.Session.Id}), and what comes before it in session '{session.Name}' ({session.Id}), but one pipeline runs in one container",
+                $"Use one Invoke-MxcPipeline for each session, or import {module} into the other session with Import-MxcModule -MxcSession.");
         }
-        return session ?? throw Refuse("MxcModuleNotContained", "The block calls no contained command. Name a contained module with -Module.");
+        return session ?? throw Refuse("MxcModuleNotContained",
+            $"no command in the block ({string.Join(", ", calls.Select(static c => c.Command.Name))}) belongs to a contained module, so there is no container to choose", "Name a contained module with -Module.");
     }
 
     private MxcStage ToStage(Call call, IMxcSession session)
@@ -163,12 +195,12 @@ public sealed class InvokeMxcPipelineCommand : PSCmdlet, IDisposable
         var name = call.Command.Name;
         var binding = StaticParameterBinder.BindCommand(call.Ast, resolve: true);
         if (binding.BindingExceptions.Values.FirstOrDefault() is { } failed)
-            throw new MxcException("MxcPipelineBinding", $"{name}: {failed.BindingException.Message}", inner: failed.BindingException);
+            throw Refuse("MxcPipelineBinding", $"the parameters of {call.Stage} do not fit: {failed.BindingException.Message.TrimEnd('.')}", $"See Get-Command {name} -Syntax.", failed.BindingException);
         var bound = new OrderedDictionary(StringComparer.OrdinalIgnoreCase);
         foreach (var (parameter, argument) in binding.BoundParameters)
         {
             if (StageArguments.HostOnly.Contains(parameter))
-                throw Refuse("MxcPipelineNotSupported", $"{name}: -{parameter} would act in the container. Use it on Invoke-MxcPipeline instead.");
+                throw Refuse("MxcPipelineNotSupported", $"{call.Stage} has -{parameter}, which acts on variables or pipes that the container does not have", $"Use -{parameter} on Invoke-MxcPipeline instead.");
             bound[parameter] = argument.Value is ExpressionAst value ? Evaluate(value) : argument.ConstantValue;
         }
         var parameters = StageArguments.Build(call.Command, bound, SessionState, session.Options.EndpointLanguageMode, call.Proxy?.Attribute.IsSimple ?? false);

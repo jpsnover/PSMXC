@@ -68,7 +68,8 @@ internal sealed class MxcContainedRunspace : IDisposable
         {
             shell.Commands.Clear();
             shell.AddScript(setup);
-            InvokeOrFail(shell, request, "MxcSessionSetupFailed", "The contained session could not be prepared, so it cannot be used.");
+            InvokeOrFail(shell, request, "MxcSessionSetupFailed", "The contained session could not be prepared, so it cannot be used:",
+                "Invoke-MxcCommand runs commands under the same policy and needs no such preparation.");
         }
         var mode = request.Policy.Sidecar.LanguageMode;
         if (mode == PSLanguageMode.FullLanguage) return;
@@ -76,19 +77,21 @@ internal sealed class MxcContainedRunspace : IDisposable
         // In its own scope, so that $ErrorActionPreference stays the session's own.
         shell.AddScript("$ErrorActionPreference = 'Stop'; $ExecutionContext.SessionState.LanguageMode = $args[0]", useLocalScope: true)
             .AddArgument(mode.ToString());
-        InvokeOrFail(shell, request, "MxcLanguageModeFailed", $"The contained session could not be set to {mode}.", "powershell.languageMode");
+        InvokeOrFail(shell, request, "MxcLanguageModeFailed", $"The contained session could not be set to {mode}, so it was ended:",
+            "Change powershell.languageMode in the policy to a mode this PowerShell can set.", "powershell.languageMode");
     }
 
     // Any error here ends the container: a session that is not as promised is never handed out.
     private static void InvokeOrFail(System.Management.Automation.PowerShell shell, MxcLaunchRequest request, string errorId, string message,
-        string? field = null)
+        string next, string? field = null)
     {
         Exception? failure = null;
         try { shell.Invoke(); }
         catch (RuntimeException e) { failure = e; }
         if (failure is null && !shell.HadErrors && shell.Streams.Error.Count == 0) return;
         var reason = failure?.Message ?? shell.Streams.Error.FirstOrDefault()?.ToString();
-        throw new MxcException(errorId, $"{message} {reason}", field, request.Policy, failure);
+        throw new MxcException(errorId, $"{message} {reason ?? "PowerShell gave no reason."} (policy '{request.Policy}') {next}",
+            field, request.Policy, failure);
     }
 
     public void Dispose()
@@ -146,7 +149,10 @@ public abstract class MxcRemotingCmdlet : MxcDenialVariableCmdlet
         catch (OperationCanceledException) { throw new PipelineStoppedException(); }
         catch (Exception e) when (e is not PipelineStoppedException)
         {
-            Fail("MxcLaunchFailed", $"The contained PowerShell failed to start: {e.Message}", ErrorCategory.OpenError, plan.Policy, e);
+            Fail("MxcLaunchFailed",
+                $"The contained PowerShell ('{executable}', policy '{plan.Policy}') could not be started: {e.Message} " +
+                "Run Get-MxcBackend -All to see whether the policy's containment is available, and Invoke-MxcNative with the same " +
+                "policy to see whether any program starts under it.", ErrorCategory.OpenError, plan.Policy, e);
         }
         return contained!;
     }

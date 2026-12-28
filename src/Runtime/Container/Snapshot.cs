@@ -23,7 +23,7 @@ internal static class Snapshot
     internal static PSObject Of(PSObject value, Stack<Action> undo, List<(string Name, object? Value)>? added = null)
     {
         if (added is null && IsConstant(value)) return value;
-        if (IsTooDeep(value, MaxDepth)) throw new PSInvalidOperationException($"A contained command wrote an object with collections more than {MaxDepth} levels deep, which cannot be sent to the host.");
+        if (IsTooDeep(value, MaxDepth)) throw new PSInvalidOperationException($"An object that a contained command wrote ({value.BaseObject.GetType().Name}) was not sent to the host: it has collections more than {MaxDepth} levels deep. Write its parts one by one, or turn it into text with ConvertTo-Json.");
         List<(string Name, object? Value)>? computed = added;
         var contradictory = false;
         foreach (var property in value.Properties)
@@ -32,7 +32,7 @@ internal static class Snapshot
             if (property is not PSScriptProperty) continue;
             object? result;
             try { result = property.Value; }
-            catch (Exception e) when (e is not PipelineStoppedException) { result = null; }
+            catch (Exception e) when (e is not PipelineStoppedException) { result = null; }     // as PowerShell shows a property that fails
             (computed ??= new()).Add((property.Name, result));
         }
         if (contradictory) return Plain(value, computed);
@@ -71,7 +71,7 @@ internal static class Snapshot
         {
             if (property is PSScriptProperty) continue;
             try { plain.Properties.Add(new PSNoteProperty(property.Name, property.Value), preValidated: true); }
-            catch (ExtendedTypeSystemException) { }
+            catch (ExtendedTypeSystemException) { /* A property that cannot be read is left out. */ }
         }
         foreach (var (name, result) in computed ?? new()) plain.Properties.Add(new PSNoteProperty(name, result), preValidated: true);
         plain.TypeNames.Clear();

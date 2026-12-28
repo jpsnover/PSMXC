@@ -57,7 +57,7 @@ internal sealed partial class Server
                 // By command, in the open runspace, so that its LanguageMode holds from the module's first line.
                 d.Module = RunCommand("Import-Module", ("Name", d.Path), ("Global", true), ("PassThru", true), ("DisableNameChecking", true), ("ErrorAction", ActionPreference.Stop))
                     .Select(static r => r?.BaseObject).OfType<PSModuleInfo>().LastOrDefault()
-                    ?? throw new InvalidOperationException($"Importing '{d.Path}' returned no module.");
+                    ?? throw new InvalidOperationException($"The module '{d.Path}' was not loaded in the container: Import-Module reported no error and returned no module. Check that the path names a module, not a script or a folder of several.");
             }
             catch (Exception e) when (e is not PipelineStoppedException)
             {
@@ -80,7 +80,7 @@ internal sealed partial class Server
     {
         var found = _modules.Find(d => d.Path.Equals(nameOrPath, s_paths)) ?? _modules.Find(d => d.Name.Equals(nameOrPath, StringComparison.OrdinalIgnoreCase));
         if (found?.Failure is { } failure) throw new RuntimeException(failure.Exception.Message, failure.Exception, failure);
-        return found ?? throw new CommandNotFoundException($"The module '{nameOrPath}' is not part of this session.");
+        return found ?? throw new CommandNotFoundException($"The module '{nameOrPath}' was not found: it is not part of this session, which has {(_modules.Count == 0 ? "none" : string.Join(", ", _modules.Select(static d => $"'{d.Name}'")))}. Import it with Import-MxcModule -MxcSession.");
     }
 
     /// <summary>
@@ -105,7 +105,8 @@ internal sealed partial class Server
         // By name, because a steppable pipeline looks its command up again. The module keeps the name unambiguous.
         return ((found as AliasInfo)?.ResolvedCommand ?? found) is CmdletInfo or FunctionInfo
             ? string.IsNullOrEmpty(module) ? found!.Name : $"{module}\\{found!.Name}"
-            : throw new CommandNotFoundException($"The contained session has no command '{command}'{(module is null ? "" : $" in module '{module}'")}.") { CommandName = command };
+            : throw new CommandNotFoundException($"The command was not run: the contained session has no cmdlet, function or alias '{command}'{(module is null ? "" : $" in module '{module}'")}. " +
+                "Check the name, and that the module exports it. Scripts and programs cannot be called by name here.") { CommandName = command };
     }
 
     // ---- Script blocks the host sent as text (docs/design.md D14) ----
@@ -114,7 +115,7 @@ internal sealed partial class Server
     {
         var items = m.Items("blocks").Cast<JsonObject>().ToArray();
         if (items.Length == 0) return Array.Empty<ScriptBlock>();
-        if (_endpointMode == PSLanguageMode.NoLanguage) throw new PSNotSupportedException("This session accepts commands only, not script.");
+        if (_endpointMode == PSLanguageMode.NoLanguage) throw new PSNotSupportedException($"The command was not run: it came with {items.Length} script blocks, and this session accepts commands only. Use -EndpointLanguageMode ConstrainedLanguage to allow script.");
         var proxy = _runspace.SessionStateProxy;
         var mode = proxy.LanguageMode;
         // A block takes the mode in force when it is made, and keeps it wherever it runs.

@@ -20,7 +20,7 @@ internal sealed partial class Server
             "metadata" => Metadata(module),
             "dynamic" => DynamicParameters(Exported(module, m.Text("command")!), Bound(m)),
             "complete" => Completions(Exported(module, m.Text("command")!), m.Text("parameter")!, m.Text("word") ?? "", Bound(m)),
-            _ => throw new FormatException("unknown question"),
+            _ => throw new FormatException($"the unknown question '{m.Text("q")}'"),
         };
         if (o.Stopping) throw new PipelineStoppedException();
         Send(new JsonObject { ["k"] = "answer", ["i"] = o.Id }, answer.ToJsonString());
@@ -28,7 +28,7 @@ internal sealed partial class Server
 
     private static CommandInfo Exported(PSModuleInfo module, string command) =>
         module.ExportedCommands.TryGetValue(command, out var found) ? (found as AliasInfo)?.ResolvedCommand ?? found
-            : throw new CommandNotFoundException($"The module '{module.Name}' has no command '{command}'.") { CommandName = command };
+            : throw new CommandNotFoundException($"The parameters of '{command}' were not found: the module '{module.Name}' exports no such command. Import the module again if it has changed.") { CommandName = command };
 
     private static List<(string Name, object? Value)> Bound(Message m) =>
         m.Items("p").Cast<JsonObject>().Where(static p => p["n"] is not null).Select(p => ((string)p["n"]!, m.Payload[(int)p["v"]!])).ToList();

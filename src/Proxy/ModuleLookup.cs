@@ -33,7 +33,7 @@ internal static class ModuleLookup
     }
 
     /// <summary>The engine's rule for a path, as opposed to a name to look for on PSModulePath.</summary>
-    private static bool IsRooted(string name) => Path.IsPathRooted(name) || name.Contains(':') || name is "~"
+    internal static bool IsRooted(string name) => Path.IsPathRooted(name) || name.Contains(':') || name is "~"
         || new[] { "./", ".\\", "../", "..\\", "~/", "~\\" }.Any(p => name.StartsWith(p, StringComparison.Ordinal));
 
     private static IEnumerable<string> Expand(string name, SessionState session)
@@ -44,13 +44,20 @@ internal static class ModuleLookup
             var all = session.Path.GetResolvedProviderPathFromPSPath(name, out var provider);
             if (IsFileSystem(provider)) paths.AddRange(all);
         }
-        catch (Exception e) when (e is RuntimeException or ArgumentException or NotSupportedException) { } // Nothing there: only the literal path is left.
+        catch (Exception e) when (e is RuntimeException or ArgumentException or NotSupportedException)
+        {
+            // Nothing there: only the literal path is left.
+        }
         try
         {
             var literal = session.Path.GetUnresolvedProviderPathFromPSPath(name, out var provider, out _);
             if (IsFileSystem(provider)) paths.Add(literal);
         }
-        catch (Exception e) when (e is RuntimeException or ArgumentException or NotSupportedException) { }
+        catch (Exception e) when (e is RuntimeException or ArgumentException or NotSupportedException)
+        {
+            // Not a path at all, such as one on a drive that doesn't exist. The caller gets no file and decides: it refuses the
+            // name when a rule may apply, and otherwise the engine reports it.
+        }
         return paths.Select(Path.TrimEndingDirectorySeparator);
     }
 

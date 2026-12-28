@@ -50,7 +50,8 @@ internal sealed class WslcServer : IMxcProcess
         catch (Exception)
         {
             // The first failure is the one to report.
-            try { Remove(calls, json, id, marker); } catch (Sdk.MxcException) { }
+            try { Remove(calls, json, id, marker); }
+            catch (Sdk.MxcException) { /* What failed first is thrown below, and is what the caller needs. */ }
             throw;
         }
     }
@@ -96,8 +97,12 @@ internal sealed class WslcServer : IMxcProcess
     private static void Remove(WslcCalls calls, string? json, string? id, string marker)
     {
         try { if (id is not null) calls.Deprovision(Phase("deprovision", json, id).ToJsonString()); }
-        catch (Sdk.MxcException e) when (e.Code is Sdk.ErrorCode.NotProvisioned or Sdk.ErrorCode.StaleId) { }      // MXC has removed it
-        finally { try { Directory.Delete(marker); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } }
+        catch (Sdk.MxcException e) when (e.Code is Sdk.ErrorCode.NotProvisioned or Sdk.ErrorCode.StaleId) { /* MXC has removed it already. */ }
+        finally
+        {
+            try { Directory.Delete(marker); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* An empty folder in the temporary one stays. */ }
+        }
     }
 
     public void Kill()
@@ -105,13 +110,16 @@ internal sealed class WslcServer : IMxcProcess
         if (_end.IsCompleted) return;
         _killed = true;
         if (_calls.Kill(Path.GetFileName(_marker))) return;
-        try { ComThread.Run(_server.Kill); } catch (Exception) when (_end.IsCompleted) { }
+        // Slower, by up to a minute. There is no way to warn from here, and the container ends all the same.
+        try { ComThread.Run(_server.Kill); }
+        catch (Exception) when (_end.IsCompleted) { /* It ended by itself meanwhile. */ }
     }
 
     public void Dispose()
     {
         Kill();
-        try { _end.Wait(TimeSpan.FromSeconds(10)); } catch (AggregateException) { }
+        try { _end.Wait(TimeSpan.FromSeconds(10)); }
+        catch (AggregateException) { /* Whoever waits for the exit code gets this error. */ }
         // Not before the end: letting go of a server that still runs would not end it sooner.
         _end.ContinueWith(_ => _server.Dispose(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
     }
@@ -175,5 +183,5 @@ internal sealed class WslcServer : IMxcProcess
     };
 
     private static string ContainerId(string answer) => (string?)JsonNode.Parse(answer)?["result"]?["sandboxId"]
-        ?? throw new Sdk.MxcException(Sdk.ErrorCode.BackendError, "MXC made a WSL container and did not say which.");
+        ?? throw new Sdk.MxcException(Sdk.ErrorCode.BackendError, $"MXC made a WSL container and did not say which: it answered '{answer}'.");
 }

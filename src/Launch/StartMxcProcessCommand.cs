@@ -1,4 +1,5 @@
 using System.Management.Automation;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using Policy = Microsoft.PowerShell.Mxc.MxcPolicy;
 
@@ -30,8 +31,12 @@ public sealed class MxcProcessHandle
     public bool HasExited => _completion.IsCompleted;
     public int? ExitCode => _completion.IsCompletedSuccessfully ? _completion.Result : null;
     /// <summary>The run's denials, when -MxcDenialVariable was given. Throws if MXC recorded no report.</summary>
-    public IReadOnlyList<MxcDenial> GetDenials() =>
-        _capture?.Failure is { } failure ? throw failure : _capture?.Denials ?? (IReadOnlyList<MxcDenial>)Array.Empty<MxcDenial>();
+    public IReadOnlyList<MxcDenial> GetDenials()
+    {
+        // As it was thrown, with the stack it had where the report could not be read.
+        if (_capture?.Failure is { } failure) ExceptionDispatchInfo.Throw(failure);
+        return _capture?.Denials ?? (IReadOnlyList<MxcDenial>)Array.Empty<MxcDenial>();
+    }
 
     public void WaitForExit() => _completion.GetAwaiter().GetResult();
     public bool WaitForExit(int milliseconds) => Task.WaitAny(new Task[] { _completion }, milliseconds) == 0;
@@ -114,19 +119,22 @@ public sealed class StartMxcProcessCommand : MxcDenialVariableCmdlet
         {
             if (MyInvocation.BoundParameters.ContainsKey(name))
                 Fail("MxcUnsupportedParameter",
-                    $"-{name} cannot be used with a contained process: ShellExecute and alternate credentials bypass the MXC launch path.",
+                    $"'{FilePath}' was not started: -{name} cannot be used with a contained process, because ShellExecute and alternate " +
+                    $"credentials bypass the MXC launch path. Remove -{name}.",
                     ErrorCategory.InvalidArgument, name);
         }
         // Without either, nobody could tell "nothing was denied" from "the run has not ended" or a lost report.
         if (MxcDenialVariable is not null && !Wait && !PassThru)
-            Fail("MxcDenialVariableNeedsWait", "-MxcDenialVariable needs -Wait or -PassThru to show when the denials are in.",
+            Fail("MxcDenialVariableNeedsWait",
+                $"'{FilePath}' was not started: -MxcDenialVariable '{MxcDenialVariable}' needs -Wait or -PassThru to show when the denials " +
+                "are in. Add -Wait, or -PassThru and call WaitForExit() on what it returns.",
                 ErrorCategory.InvalidArgument, MxcDenialVariable);
 
         var plan = Prepare(MxcPolicy);
         var pipesOnly = WslcLaunch.Applies(plan.Policy);
         if (pipesOnly && AsNativeProgram)
             Fail(new MxcException("MxcConsoleNotSupported",
-                $"A {WslcLaunch.Name(plan.Policy)} cannot take this console, so no interactive shell can be started in one this way. " +
+                $"'{FilePath}' was not started: a {WslcLaunch.Name(plan.Policy)} cannot take this console, so no interactive shell can be started in one this way. " +
                 (WslcLaunch.TakesNoInput(plan.Policy) ? "Give pwsh -Command or -File." : "Use Enter-MxcSession -MxcPolicy, or give pwsh -Command or -File."),
                 null, plan.Policy), plan.Policy);
         if (RedirectStandardInput is not null && WslcLaunch.TakesNoInput(plan.Policy)) Fail(WslcLaunch.NoInput(plan.Policy), plan.Policy);
@@ -147,7 +155,7 @@ public sealed class StartMxcProcessCommand : MxcDenialVariableCmdlet
         var input = RedirectPath(RedirectStandardInput, nameof(RedirectStandardInput), plan.Policy);
         var output = RedirectPath(RedirectStandardOutput, nameof(RedirectStandardOutput), plan.Policy);
         var error = RedirectPath(RedirectStandardError, nameof(RedirectStandardError), plan.Policy);
-        RequireDistinct(input, output, error);
+        RequireDistinct(input, output, error, plan.Policy);
 
         if (!ShouldProcess($"{executable} (MXC policy {plan.Policy})", "Start contained process")) return;
 
@@ -159,9 +167,9 @@ public sealed class StartMxcProcessCommand : MxcDenialVariableCmdlet
         try
         {
             // The files are opened by the host before the launch, so the contained process cannot redirect them.
-            streams[0] = Open(input, FileMode.Open, FileAccess.Read);
-            streams[1] = Open(output, FileMode.Create, FileAccess.Write);
-            streams[2] = Open(error, FileMode.Create, FileAccess.Write);
+            streams[0] = Open(input, FileMode.Open, FileAccess.Read, nameof(RedirectStandardInput), plan.Policy);
+            streams[1] = Open(output, FileMode.Create, FileAccess.Write, nameof(RedirectStandardOutput), plan.Policy);
+            streams[2] = Open(error, FileMode.Create, FileAccess.Write, nameof(RedirectStandardError), plan.Policy);
             capture = CreateDenialCapture(plan.Policy);
             var request = plan.Request(commandLine) with { InheritConsole = !redirected, DenialsPath = capture?.FilePath };
             process = Launch("Process", plan, request, executable);
@@ -186,7 +194,14 @@ public sealed class StartMxcProcessCommand : MxcDenialVariableCmdlet
         try { completion.GetAwaiter().GetResult(); }
         catch (Exception e) when (e is IOException or MxcException)
         {
-            WriteError(new ErrorRecord(e, "MxcProcessFailed", ErrorCategory.OperationStopped, plan.Policy));
+            // MXC's own refusal keeps its ErrorId.
+            if (e is MxcException refused) WriteError(ToErrorRecord(refused, plan.Policy));
+            else WriteError(new ErrorRecord(e, "MxcProcessFailed", ErrorCategory.OperationStopped, plan.Policy)
+            {
+                ErrorDetails = new ErrorDetails($"The contained '{executable}' (process {process.Id}) could not be followed to its end, " +
+                    $"and its container was ended: {e.Message} Check that the files given to -RedirectStandardOutput and " +
+                    "-RedirectStandardError can be written and that their disk has room."),
+            });
         }
         if (capture?.Failure is { } failure) WriteError(ToErrorRecord(failure, plan.Policy));
         if (!AsNativeProgram) return;
@@ -298,13 +313,17 @@ public sealed class StartMxcProcessCommand : MxcDenialVariableCmdlet
         }
     }
 
-    private Stream? Open(string? path, FileMode mode, FileAccess access)
+    private Stream? Open(string? path, FileMode mode, FileAccess access, string parameterName, Policy policy)
     {
         if (path is null) return null;
         try { return new FileStream(path, mode, access, FileShare.Read); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            Fail("MxcRedirectFailed", e.Message, ErrorCategory.OpenError, path, e);
+            var use = access == FileAccess.Read ? "read" : "write";
+            Fail("MxcRedirectFailed",
+                $"'{FilePath}' was not started: -{parameterName} '{path}' could not be opened to {use} it: {e.Message} " +
+                $"Give a file in an existing folder that you can {use} and that no other program holds open.",
+                ErrorCategory.OpenError, policy, e);
             throw;
         }
     }
@@ -321,18 +340,21 @@ public sealed class StartMxcProcessCommand : MxcDenialVariableCmdlet
             var parent = Path.GetDirectoryName(current);
             if (parent is not null && new FileInfo(current).LinkTarget is not null && PolicyService.IsPathGranted(policy, parent, write: true))
                 Fail("MxcRedirectThroughLink",
-                    $"-{parameterName} '{full}' goes through the link '{current}', which the contained process could have created.",
+                    $"'{FilePath}' was not started: -{parameterName} '{full}' goes through the link '{current}', which the contained process " +
+                    "could have created. Give a path that goes through no link, or one in a folder the policy does not let it write.",
                     ErrorCategory.SecurityError, policy);
         }
         return full;
     }
 
-    private void RequireDistinct(string? input, string? output, string? error)
+    private void RequireDistinct(string? input, string? output, string? error, Policy policy)
     {
         var comparison = PathComparison;
-        if ((input is not null && (input.Equals(output, comparison) || input.Equals(error, comparison))) ||
-            (output is not null && output.Equals(error, comparison)))
-            Fail("MxcDuplicateRedirect", "Standard input, output and error must be redirected to different files.",
-                ErrorCategory.InvalidArgument, output ?? input);
+        var twice = input is not null && (input.Equals(output, comparison) || input.Equals(error, comparison)) ? input
+            : output is not null && output.Equals(error, comparison) ? output : null;
+        if (twice is not null)
+            Fail("MxcDuplicateRedirect",
+                $"'{FilePath}' was not started: standard input, output and error must be redirected to different files, and '{twice}' " +
+                "is given twice. Give each -RedirectStandard parameter its own file.", ErrorCategory.InvalidArgument, policy);
     }
 }

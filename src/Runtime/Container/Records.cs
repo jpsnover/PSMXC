@@ -113,8 +113,8 @@ internal sealed partial class Server
     /// <summary>Asks the host, and lets other invocations run until it answers.</summary>
     internal Message Ask(string method, params JsonNode?[] arguments)
     {
-        if (Thread.CurrentThread != _thread) throw new PSNotSupportedException($"A contained module can call the host's {method} only from its own thread.");
-        if (_current is not { IsQuery: false } o) throw new PSNotSupportedException($"A contained module cannot call the host's {method} while it loads or answers a question about itself.");
+        if (Thread.CurrentThread != _thread) throw new PSNotSupportedException($"A contained module can call the host's {method} only from its own thread, not from thread {Environment.CurrentManagedThreadId}. Ask before you start the thread, and hand it the answer.");
+        if (_current is not { IsQuery: false } o) throw new PSNotSupportedException($"A contained module cannot call the host's {method} while it loads or answers a question about its parameters, because no command waits for the answer. Ask from within a command.");
         var n = ++_calls;
         Send(new JsonObject { ["k"] = "call", ["i"] = o.Id, ["s"] = o.Stage, ["n"] = n, ["m"] = method, ["a"] = new JsonArray(arguments) });
         PumpUntil(() => _replies.ContainsKey(n) || o.Stopping, null);

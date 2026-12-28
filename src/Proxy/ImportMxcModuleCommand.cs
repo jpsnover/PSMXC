@@ -96,13 +96,21 @@ public sealed class ImportMxcModuleCommand : ProxyCmdletBase
             if (!attached)
             {
                 try { SessionUse.Release(session, module.Path); }
-                // The import's own error is the one to report.
-                catch (Exception e) when (e is MxcException or InvalidOperationException or IOException) { }
+                catch (Exception e) when (e is MxcException or InvalidOperationException or IOException)
+                {
+                    // The import has failed already, and its own error is the one to report. An exception from here would replace it.
+                }
             }
         }
         if (MxcStart == MxcStart.Eager)
-            // A failure shows in the session's state and is reported by the first command.
-            _ = Task.Run(() => { try { session.EnsureStarted(); } catch (Exception) { } });
+            _ = Task.Run(() =>
+            {
+                try { session.EnsureStarted(); }
+                catch (MxcException)
+                {
+                    // Not lost: the session keeps the failure, and the first command that uses it reports it (MxcSessionBroken) with this as its cause.
+                }
+            });
     }
 
     private IMxcSession GetSession(MxcPolicy policy, out bool owned)
@@ -167,7 +175,8 @@ public sealed class ImportMxcModuleCommand : ProxyCmdletBase
             WriteWarning($"{module.Name}: format and type data for {string.Join(", ", foreign.Take(10))}{(foreign.Count > 10 ? $" and {foreign.Count - 10} more" : "")} was left out, because these types belong to PowerShell, .NET or another module.");
         if (claimed.Count == 0) return null;
         var inputs = new ProxyKeyInputs(entry.FilesHash, entry.PolicyHash, entry.LanguageMode, entry.EndpointLanguageMode, entry.PSVersion) { ExcludedTypes = claimed.Select(c => c.ToLowerInvariant()).ToList() };
-        return Open(module, inputs, policy, () => ProxyCache.TryReadMetadata(entry.Path, entry.FilesHash) ?? throw new MxcException("MxcProxyDamaged", $"The cached proxy in {entry.Path} is damaged."));
+        return Open(module, inputs, policy, () => ProxyCache.ReadMetadata(entry.Path, entry.FilesHash, null, out var why)
+            ?? throw new MxcException("MxcProxyDamaged", $"{module.Name} was not imported: the cached proxy in {entry.Path} can't be used, because {why}. Run Clear-MxcProxyCache {module.Name}, then import the module again."));
     }
 
     private void Load(ModuleSource module, IMxcSession session, MxcPolicy policy, ProxyCacheEntry entry)
@@ -178,7 +187,7 @@ public sealed class ImportMxcModuleCommand : ProxyCmdletBase
         PSModuleInfo? proxy = null;
         foreach (var r in Run(IsLocal ? s_importLocal : s_importModule, entry.ManifestPath, Prefix ?? "", IsGlobal, DisableNameChecking.ToBool(), NoClobber.ToBool()))
             if (r.BaseObject is PSModuleInfo m) proxy = m;
-        if (proxy is null) throw new MxcException("MxcProxyDamaged", $"The proxy in {entry.Path} did not load as a module.");
+        if (proxy is null) throw new MxcException("MxcProxyDamaged", $"{module.Name} was not imported: PowerShell did not load the proxy {entry.ManifestPath} as a module. Run Clear-MxcProxyCache {module.Name}, then import the module again.");
         MxcProxyModules.Bind(proxy, new MxcProxyBinding(session, module.Name, module.Path));
         MxcProxyHost.Attach(proxy, entry);
         proxy.OnRemove = ScriptBlock.Create("param($module) [Microsoft.PowerShell.Mxc.MxcProxyHost]::OnRemoved($module)");

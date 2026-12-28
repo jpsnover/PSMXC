@@ -75,7 +75,7 @@ internal static class HostCalls
         var payload = Array.Empty<object?>();
         try
         {
-            if (ui is null) throw new PSNotSupportedException("No host is available to answer.");
+            if (ui is null) throw new PSNotSupportedException($"The contained command asked the user for something ({m.Text("m")}), and this PowerShell has no user interface to ask with. Pass the value as a parameter.");
             payload = Ask(ui, m, reply);
         }
         catch (Exception e)
@@ -138,7 +138,7 @@ internal static class HostCalls
                 var key = ui.RawUI.ReadKey((ReadKeyOptions)Number(a, 0, (int)(ReadKeyOptions.IncludeKeyDown)));
                 (reply["key"], reply["char"], reply["state"], reply["down"]) = (key.VirtualKeyCode, (int)key.Character, (int)key.ControlKeyState, key.KeyDown);
                 return Array.Empty<object?>();
-            default: throw new PSNotSupportedException("The host does not offer that to a contained module.");
+            default: throw new PSNotSupportedException($"The host does not offer '{m.Text("m")}' to a contained module. It answers Read-Host, Get-Credential, choices and single keys.");
         }
     }
 

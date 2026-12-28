@@ -49,11 +49,15 @@ internal sealed class MxcRemotingService : IMxcRemotingService
         {
             runspace.OpenAsync();
             if (!settled.Wait(OpenTimeout, cancellationToken))
-                throw new MxcException("MxcServerNotResponding",
-                    $"The contained PowerShell server for MXC policy '{server.Request.Policy}' did not answer within {OpenTimeout.TotalSeconds:0} seconds.",
-                    null, server.Request.Policy);
+                throw ContainerFault.NotResponding(server.Request.Policy, "did not answer");
             if (runspace.RunspaceStateInfo is { State: not RunspaceState.Opened } info)
-                throw new MxcException("MxcServerFailed", info.Reason?.Message ?? server.DescribeExit(), null, server.Request.Policy, info.Reason);
+                // The transport's own message is what DescribeExit gave it.
+                throw new MxcException("MxcServerFailed", info.Reason switch
+                {
+                    null => server.DescribeExit(),
+                    System.Management.Automation.Remoting.PSRemotingTransportException e => e.Message,
+                    var e => $"The contained PowerShell server for MXC policy '{server.Request.Policy}' could not be connected to. {ContainerFault.CompareStart} The reason: {e.Message}",
+                }, null, server.Request.Policy, info.Reason);
         }
         finally { runspace.StateChanged -= OnState; }
     }

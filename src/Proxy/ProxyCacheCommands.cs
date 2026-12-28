@@ -39,12 +39,12 @@ public sealed class NewMxcProxyModuleCommand : ProxyCmdletBase
         if (OutputPath is not null)
         {
             folder = SessionState.Path.GetUnresolvedProviderPathFromPSPath(OutputPath, out var provider, out _);
-            if (!provider.Name.Equals("FileSystem", StringComparison.OrdinalIgnoreCase)) throw new MxcException("MxcProxyOutputPath", $"{OutputPath} is not a file system path.");
+            if (!provider.Name.Equals("FileSystem", StringComparison.OrdinalIgnoreCase)) throw new MxcException("MxcProxyOutputPath", $"No proxy was written: {OutputPath} is a path of the {provider.Name} provider. Give -OutputPath a folder in the file system.");
             folder = System.IO.Path.TrimEndingDirectorySeparator(folder);
             // Writing replaces the folder, so it must be new, empty, or an earlier output for this module.
             if (File.Exists(folder) || (Directory.Exists(folder) && Directory.EnumerateFileSystemEntries(folder).Any()
                 && ProxyCacheEntry.TryRead(folder)?.Name.Equals(module.Name, StringComparison.OrdinalIgnoreCase) != true))
-                throw new MxcException("MxcProxyOutputPath", $"{folder} already holds something else. Choose an empty or new folder.");
+                throw new MxcException("MxcProxyOutputPath", $"No proxy was written: {folder} {(File.Exists(folder) ? "is a file" : $"holds something other than a proxy of {module.Name}")}, which would be replaced. Give -OutputPath a new or empty folder.");
         }
         // Before a container is started for it.
         CacheLinks.RefuseAbove(folder);
@@ -69,7 +69,7 @@ public sealed class NewMxcProxyModuleCommand : ProxyCmdletBase
         foreach (var required in module.RequiredModules)
         {
             try { policy.ReadOnlyPaths.Add(ResolveModule(required).Base); }
-            catch (MxcException e) { WriteWarning($"{module.Name} requires {required}, which was not found: {e.Message}"); }
+            catch (MxcException e) { WriteWarning($"{module.Name} requires {required}, which can't be read: {Names.Clause(e.Message)}. The container gets no access to it, so {module.Name} may not load there. To choose the access yourself, pass -MxcPolicy."); }
         }
         return policy;
     }
@@ -94,17 +94,28 @@ public sealed class ClearMxcProxyCacheCommand : ProxyCmdletBase
     [Parameter(Position = 1, ParameterSetName = "Name")] public Version? Version { get; set; }
     [Parameter(Mandatory = true, ValueFromPipeline = true, ParameterSetName = "Entry")] public ProxyCacheEntry[] InputObject { get; set; } = Array.Empty<ProxyCacheEntry>();
 
+    private int _tried;
+    private readonly List<string> _failed = new();
+
     protected override void ProcessRecord()
     {
         foreach (var entry in ParameterSetName == "Entry" ? InputObject : ProxyCacheFilter.Select(Name, Version).ToArray())
         {
             if (!ShouldProcess(entry.Path, "Delete cached proxy")) continue;
+            _tried++;
             try { ProxyCache.Remove(entry.Path); }
             catch (Exception e) when (e is MxcException or IOException or UnauthorizedAccessException)
             {
-                WriteError(new ErrorRecord(e, (e as MxcException)?.ErrorId ?? "MxcProxyCacheDelete", ErrorCategory.WriteError, entry));
+                var error = e as MxcException ?? new MxcException("MxcProxyCacheDelete", $"The cached proxy in {entry.Path} could not be deleted: {Names.Clause(e.Message)}. Check that you may delete it and that no other program has a file in it open.", inner: e);
+                WriteError(new ErrorRecord(error, error.ErrorId, ErrorCategory.WriteError, entry));
+                _failed.Add($"{entry.Path} ({error.ErrorId})");
             }
         }
+    }
+
+    protected override void EndProcessing()
+    {
+        if (_failed.Count > 0 && _tried > 1) WriteWarning($"{_failed.Count} of {_tried} cached proxies were not deleted: {string.Join(", ", _failed)}. The errors above say why.");
     }
 }
 

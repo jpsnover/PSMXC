@@ -73,7 +73,8 @@ public abstract class MxcLaunchCmdlet : PSCmdlet
             var location = SessionState.Path.CurrentLocation;
             if (location.Provider.ImplementingType != typeof(Microsoft.PowerShell.Commands.FileSystemProvider))
                 Fail("MxcWorkingDirectoryNotFileSystem",
-                    $"The current location '{location.Path}' is not a file-system location. Pass -WorkingDirectory with a path the policy grants.",
+                    $"Nothing was started: the current location '{location.Path}' is not in the file system, so it cannot be the working " +
+                    "directory (process.cwd). Pass -WorkingDirectory with a folder the policy grants.",
                     ErrorCategory.InvalidOperation, policy);
             path = location.ProviderPath;
         }
@@ -85,19 +86,22 @@ public abstract class MxcLaunchCmdlet : PSCmdlet
         // Before anything asks about it: a share whose server does not answer would be waited for.
         if (WslcLaunch.Applies(policy) && !WslcLaunch.IsOnDrive(path)) RefuseDirectory(path, policy);
         if (!Directory.Exists(path))
-            Fail("MxcWorkingDirectoryNotFound", $"The working directory '{path}' (process.cwd) does not exist.",
+            Fail("MxcWorkingDirectoryNotFound",
+                $"Nothing was started: the working directory '{path}' (process.cwd) does not exist. " +
+                "Create it, or pass -WorkingDirectory with an existing folder that the policy grants.",
                 ErrorCategory.ObjectNotFound, policy);
         if (!PolicyService.IsPathGranted(policy, path, write: false))
             Fail("MxcWorkingDirectoryNotGranted",
-                $"The policy '{policy}' grants no access to '{path}' (filesystem.readonlyPaths, readwritePaths, deniedPaths). " +
-                "Pass -WorkingDirectory with a granted path, or add the location to the policy." +
+                $"Nothing was started: the policy '{policy}' grants no access to the working directory '{path}' " +
+                "(filesystem.readonlyPaths, readwritePaths, deniedPaths). Pass -WorkingDirectory with a granted path, " +
+                "or add the location to the policy with Add-MxcFileRule -ReadOnly or -ReadWrite." +
                 (WslcLaunch.Applies(policy) ? $" A {WslcLaunch.Name(policy)} has only the granted folders, under /mnt/<drive>." : ""),
-                ErrorCategory.PermissionDenied, policy);
+                ErrorCategory.SecurityError, policy);
         return path;
     }
 
     private void RefuseDirectory(string path, Policy policy) => Fail(new MxcException("MxcWorkingDirectoryNotOnDrive",
-        $"'{path}' cannot be the working directory (process.cwd) of a {WslcLaunch.Name(policy)}. Give a folder on a drive of this computer " +
+        $"Nothing was started: '{path}' cannot be the working directory (process.cwd) of a {WslcLaunch.Name(policy)}. Give a folder on a drive of this computer " +
         "that the policy grants, such as C:\\work; the container sees it under /mnt/<drive>.", "process.cwd", policy), policy);
 
     /// <summary>A full file-system path for a PowerShell path, which need not exist.</summary>
@@ -105,7 +109,9 @@ public abstract class MxcLaunchCmdlet : PSCmdlet
     {
         var full = SessionState.Path.GetUnresolvedProviderPathFromPSPath(path, out ProviderInfo provider, out _);
         if (provider.ImplementingType != typeof(Microsoft.PowerShell.Commands.FileSystemProvider))
-            Fail("MxcNotAFileSystemPath", $"-{parameterName} '{path}' is not a file-system path.", ErrorCategory.InvalidArgument, policy);
+            Fail("MxcNotAFileSystemPath",
+                $"Nothing was started: -{parameterName} '{path}' is a path of the {provider.Name} provider, not of the file system. " +
+                "Give a file-system path.", ErrorCategory.InvalidArgument, policy);
         return Path.GetFullPath(full);
     }
 
@@ -126,12 +132,16 @@ public abstract class MxcLaunchCmdlet : PSCmdlet
             {
                 var name = LanguagePrimitives.ConvertTo<string>(entry.Key);
                 if (string.IsNullOrEmpty(name) || name.Contains('=') || name.Contains('\0'))
-                    Fail("MxcInvalidEnvironmentName", $"'{name}' is not an environment variable name.", ErrorCategory.InvalidArgument, name);
+                    Fail("MxcInvalidEnvironmentName",
+                        $"Nothing was started: '{name}' is not an environment variable name (process.env), which is not empty and has no " +
+                        "'=' or null character. Correct that key of -Environment.", ErrorCategory.InvalidArgument, policy);
                 var value = entry.Value is PSObject wrapped ? wrapped.BaseObject : entry.Value;
                 if (value is null) { environment.Remove(name!); continue; }
                 var text = LanguagePrimitives.ConvertTo<string>(value);
                 if (text.Contains('\0'))
-                    Fail("MxcInvalidEnvironmentValue", $"The value of '{name}' contains a NUL character.", ErrorCategory.InvalidArgument, name);
+                    Fail("MxcInvalidEnvironmentValue",
+                        $"Nothing was started: the value of environment variable '{name}' contains a null character (process.env). " +
+                        "Remove it from that value of -Environment.", ErrorCategory.InvalidArgument, policy);
                 environment[name!] = text;
                 requested.Add(name!);
             }
@@ -139,7 +149,9 @@ public abstract class MxcLaunchCmdlet : PSCmdlet
 
         var filtered = PolicyService.FilterEnvironment(policy, environment);
         foreach (var name in requested.Where(n => !filtered.Keys.Contains(n, comparer)))
-            WriteWarning($"Environment variable '{name}' was not passed: the environment filter of policy '{policy}' removes it.");
+            WriteWarning($"Environment variable '{name}' was not passed to the contained program: the environment filter of policy " +
+                $"'{policy}' removes it (environment.allow, environment.deny). If the program needs it, change the filter with " +
+                "Set-MxcEnvironmentRule.");
         return filtered;
     }
 
@@ -151,7 +163,7 @@ public abstract class MxcLaunchCmdlet : PSCmdlet
     {
         if (WslcLaunch.Applies(policy) && WslcLaunch.IsHostPath(filePath))
             Fail(new MxcException("MxcCommandNotInContainer",
-                $"'{filePath}' is a path of this computer, and a {WslcLaunch.Name(policy)} runs the programs of its Linux image (process.commandLine). " +
+                $"Nothing was started: '{filePath}' is a path of this computer, and a {WslcLaunch.Name(policy)} runs the programs of its Linux image (process.commandLine). " +
                 "Name the program, or give its path in the container; a granted folder is there under /mnt/<drive>.",
                 "process.commandLine", policy), policy);
         if (WslcLaunch.Applies(policy)) return filePath;
@@ -161,6 +173,7 @@ public abstract class MxcLaunchCmdlet : PSCmdlet
         if (OperatingSystem.IsWindows() && ContainedCommandLine.UsesShell(policy)) return filePath;
 
         string? found = null;
+        string? full = null;
         if (bare && !WildcardPattern.ContainsWildcardCharacters(filePath))
         {
             // The lookup handler must not put a contained run in the place of what is looked for here.
@@ -169,12 +182,20 @@ public abstract class MxcLaunchCmdlet : PSCmdlet
         }
         else if (!bare)
         {
-            var full = ResolveFilePath(filePath, "FilePath", policy);
+            full = ResolveFilePath(filePath, "FilePath", policy);
             if (File.Exists(full) && IsExecutable(full)) found = full;
         }
         if (found is null)
-            Fail("MxcCommandNotFound", $"'{filePath}' (process.commandLine) is not an executable file that can be found.",
-                ErrorCategory.ObjectNotFound, policy);
+        {
+            var (problem, next) =
+                full is not null && File.Exists(full) ? ($"'{full}' has no execute permission", $"Allow it to run: chmod +x '{full}'.")
+                : full is not null ? ($"there is no file '{full}'", "Correct the path.")
+                : (bare && WildcardPattern.ContainsWildcardCharacters(filePath) ? "a name with wildcard characters is not looked up"
+                    : "no program of that name is on the PATH",
+                   "Give the name as Get-Command -CommandType Application finds it, or the program's full path.");
+            Fail("MxcCommandNotFound", $"Nothing was started: '{filePath}' (process.commandLine) is not an executable file that can be found: " +
+                $"{problem}. {next}", ErrorCategory.ObjectNotFound, policy);
+        }
         if (Path.GetFileNameWithoutExtension(found!).Equals("pwsh", PathComparison)) RequireUiForPwsh(policy);
         return found!;
     }
@@ -190,7 +211,8 @@ public abstract class MxcLaunchCmdlet : PSCmdlet
         var enforced = OperatingSystem.IsMacOS() || (OperatingSystem.IsWindows() && !ContainedCommandLine.UsesShell(policy));
         if (policy.UiDisable && enforced)
             Fail(new MxcException("MxcUiDisabledBlocksPwsh",
-                $"pwsh cannot start under policy '{policy}' because ui.disable is true. Allow UI (Set-MxcUiRule -AllowUi, or New-MxcPolicy -ForPowerShell).",
+                $"pwsh was not started: it cannot start under policy '{policy}' because ui.disable is true. " +
+                "Allow UI (Set-MxcUiRule -AllowUi, or New-MxcPolicy -ForPowerShell).",
                 "ui.disable", policy), policy);
     }
 
@@ -244,7 +266,10 @@ public abstract class MxcLaunchCmdlet : PSCmdlet
         catch (MxcException e) { Fail(e, plan.Policy); }
         catch (Exception e) when (e is not PipelineStoppedException)
         {
-            Fail("MxcLaunchFailed", $"The contained launch failed: {e.Message}", ErrorCategory.OpenError, plan.Policy, e);
+            Fail("MxcLaunchFailed",
+                $"'{executable}' could not be started contained (policy '{plan.Policy}'): {e.Message} " +
+                "Run Get-MxcBackend -All to see whether the policy's containment is available here.",
+                ErrorCategory.OpenError, plan.Policy, e);
         }
         return process!;
     }

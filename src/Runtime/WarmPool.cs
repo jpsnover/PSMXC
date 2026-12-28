@@ -62,10 +62,12 @@ internal static class WarmPool
             while (true)
             {
                 ServerConnection? connection = null;
-                // Whatever is wrong, a session that starts its own container meets it too and reports it. It is not
-                // tried again before the pool is next used or set.
                 try { connection = ServerConnection.Open(ServerLaunch.Request(pool.Policy, pool.AllowUnenforced, ContainerList.Warm), ContainerList.Warm); }
-                catch (Exception) { }
+                catch (Exception)
+                {
+                    // Nobody waits here to be warned. A session that starts its own container meets it too and reports it, and
+                    // Get-MxcContainer shows how many are warm. It is not tried again before the pool is next used or set.
+                }
                 var keep = false;
                 lock (s_pools)
                 {

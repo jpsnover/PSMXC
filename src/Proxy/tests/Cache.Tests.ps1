@@ -101,9 +101,10 @@ Describe 'Proxy cache' {
         Set-Content (Join-Path $TestRoot outside) x
         $j.files['../../../../../outside'] = (Get-FileHash (Join-Path $TestRoot outside)).Hash
         $j | ConvertTo-Json -Depth 9 | Set-Content $info
-        $a = @($entry.Path, $entry.Key, $null)
+        $a = @($entry.Path, $entry.Key, $null, $null)
         $m = [Microsoft.PowerShell.Mxc.ProxyGeneration.ProxyCache].GetMethod('TryOpen', [Reflection.BindingFlags]'Static,NonPublic')
         $m.Invoke($null, $a) | Should -BeFalse
+        $a[3] | Should -BeLike "*outside the folder"
     }
 
     It 'holds every artifact of the specification' {

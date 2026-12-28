@@ -36,7 +36,7 @@ internal static class Backends
 /// <summary>Asks the MXC executor about a policy. Nothing here ever launches the policy's process.</summary>
 internal static class Executor
 {
-    private static readonly Dictionary<string, JsonElement?> s_probes = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, (JsonElement? Result, string? Problem)> s_probes = new(StringComparer.Ordinal);
 
     public static string FileName => OperatingSystem.IsWindows() ? "wxc-exec.exe"
         : OperatingSystem.IsMacOS() ? "mxc-exec-mac" : "lxc-exec";
@@ -98,12 +98,12 @@ internal static class Executor
             if (!process.WaitForExit(30_000))
             {
                 process.Kill(entireProcessTree: true);
-                return (-1, "", "the MXC executor did not answer within 30 seconds");
+                return (-1, "", $"the MXC executor '{executor}' did not answer within 30 seconds");
             }
             process.WaitForExit();
             return (process.ExitCode, output.Result, error.Result);
         }
-        catch (Exception e) when (e is Win32Exception or IOException) { return (-1, "", e.Message); }
+        catch (Exception e) when (e is Win32Exception or IOException) { return (-1, "", $"the MXC executor '{executor}' could not be run: {e.Message}"); }
     }
 
     private static (int Code, string Output, string Error) RunWithConfig(string executor, string json, params string[] arguments)
@@ -134,21 +134,28 @@ internal static class Executor
     }
 
     /// <summary>What the host supports: <c>--probe</c> on Windows, <c>--available-backends</c> on Linux.</summary>
-    public static JsonElement? Probe()
+    /// <param name="problem">Why there is no answer from an executor that was asked, for a warning; else null.</param>
+    public static JsonElement? Probe(out string? problem)
     {
+        problem = null;
         var executor = Find();
         if (executor is null || OperatingSystem.IsMacOS()) return null;
+        var argument = OperatingSystem.IsWindows() ? "--probe" : "--available-backends";
         lock (s_probes)
         {
-            if (s_probes.TryGetValue(executor, out var cached)) return cached;
-            var (code, output, _) = Run(executor, OperatingSystem.IsWindows() ? "--probe" : "--available-backends");
-            JsonElement? result = null;
-            if (code == 0)
+            if (!s_probes.TryGetValue(executor, out var cached))
             {
-                try { using var doc = JsonDocument.Parse(output); result = doc.RootElement.Clone(); }
-                catch (JsonException) { }
+                var (code, output, error) = Run(executor, argument);
+                if (code != 0) cached = (null, $"'{executor}' {argument} failed: {Reason(output, error, code)}");
+                else
+                {
+                    try { using var doc = JsonDocument.Parse(output); cached = (doc.RootElement.Clone(), null); }
+                    catch (JsonException e) { cached = (null, $"'{executor}' {argument} did not answer with JSON: {e.Message}"); }
+                }
+                s_probes[executor] = cached;
             }
-            return s_probes[executor] = result;
+            problem = cached.Problem;
+            return cached.Result;
         }
     }
 
@@ -163,7 +170,7 @@ internal static class Executor
                 using var doc = JsonDocument.Parse(text);
                 if (doc.RootElement.GetProperty("error").TryGetProperty("message", out var message)) return message.GetString() ?? text;
             }
-            catch (JsonException) { }
+            catch (JsonException) { } // Not the line looked for. Nothing is lost: the reason is then all the output.
         }
         var detail = (error.Trim().Length > 0 ? error : output).Trim();
         return detail.Length > 0 ? detail : $"the MXC executor exited with code {code}";

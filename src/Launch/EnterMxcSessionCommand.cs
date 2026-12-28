@@ -21,15 +21,20 @@ public sealed class EnterMxcSessionCommand : MxcRemotingCmdlet
     {
         if (Host is not IHostSupportsInteractiveSession host)
         {
-            Fail("MxcInteractiveUnsupported", $"The host '{Host.Name}' does not support interactive sessions.",
+            Fail("MxcInteractiveUnsupported",
+                $"Enter-MxcSession could not enter a contained session: the host '{Host.Name}' does not support interactive sessions. " +
+                "Run it in the pwsh console, or use Invoke-MxcCommand -MxcPolicy to run commands contained.",
                 ErrorCategory.NotImplemented, Host);
             return;
         }
         bool pushed;
         try { pushed = host.IsRunspacePushed; }
+        // A host that cannot say has none pushed. If it cannot push one either, that is reported below.
         catch (NotImplementedException) { pushed = false; }
         if (pushed)
-            Fail("MxcSessionAlreadyEntered", "A session is already entered. Exit it first.", ErrorCategory.InvalidOperation, Host);
+            Fail("MxcSessionAlreadyEntered",
+                "Enter-MxcSession could not enter a contained session: one is already entered in this console. " +
+                "Leave it with exit, then run Enter-MxcSession.", ErrorCategory.InvalidOperation, Host);
 
         var plan = Prepare(MxcPolicy);
         var contained = OpenContained("Session", plan, CreateDenialCapture(plan.Policy),
@@ -54,7 +59,10 @@ public sealed class EnterMxcSessionCommand : MxcRemotingCmdlet
         }
         catch (Exception e) when (e is PSNotSupportedException or NotImplementedException or PSInvalidOperationException or ArgumentException)
         {
-            Fail("MxcInteractiveUnsupported", $"The session could not be entered: {e.Message}", ErrorCategory.NotImplemented, plan.Policy, e);
+            Fail("MxcInteractiveUnsupported",
+                $"Enter-MxcSession could not enter the contained session (policy '{plan.Policy}') in host '{Host.Name}', and ended its " +
+                $"container: {e.Message} Run it in the pwsh console, or use Invoke-MxcCommand -MxcPolicy.",
+                ErrorCategory.NotImplemented, plan.Policy, e);
         }
         finally
         {
@@ -69,7 +77,8 @@ public sealed class EnterMxcSessionCommand : MxcRemotingCmdlet
     {
         var property = runspace.GetType().GetProperty("ShouldCloseOnPop", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         if (property is null)
-            WriteWarning("This PowerShell version keeps the contained session running after exit, until PowerShell ends.");
+            WriteWarning($"PowerShell {MxcRefusalException.PowerShellVersion} offers no way to close the session on exit, so its container " +
+                "keeps running until PowerShell ends. To end it sooner, use Get-MxcContainer and Stop-MxcContainer.");
         else
             property.SetValue(runspace, true);
     }

@@ -66,7 +66,7 @@ internal sealed class ContainmentRule
             break;
         }
         if (strict && unverifiable is not null && decided?.Policy is null)
-            throw new MxcException("MxcMachinePolicyUnverifiable", $"{module.Name} was not imported. The machine policy's {unverifiable} may apply to it, but only Windows can check signatures, and no later rule contains the module. An administrator can add a rule that contains it by name or path.", "ModuleContainment");
+            throw new MxcException("MxcMachinePolicyUnverifiable", $"{module.Name} was not imported. The machine policy's {unverifiable} may apply to it, but only Windows can check signatures, and no later rule contains the module. An administrator can add a rule to {MachineContainment.ConfigPath} that contains it by name or path.", "ModuleContainment");
         return decided;
     }
 
@@ -82,7 +82,7 @@ internal sealed class ContainmentRule
             var next = Path.Combine(current, part);
             FileSystemInfo info = Directory.Exists(next) ? new DirectoryInfo(next) : new FileInfo(next);
             if (info.LinkTarget is null || info.ResolveLinkTarget(returnFinalTarget: false)?.FullName is not { } target) { current = next; continue; }
-            if (++links > 64) throw new MxcException("MxcContainmentUndecided", $"{Names.Show(path)} was not imported: it goes through too many links to tell which module it is.", "Name");
+            if (++links > 64) throw new MxcException("MxcContainmentUndecided", $"{Names.Show(path)} was not imported: the path goes through more than 64 links, so it can't be told which module it is. Import the module by the path it really has, without links.", "Name");
             // From the top again: the target may go through links itself.
             root = current = Path.GetPathRoot(target)!;
             foreach (var p in Split(target, root).Reverse()) rest.Push(p);
@@ -108,12 +108,12 @@ internal sealed class MachineContainment
     public static MachineContainment? Load(string path)
     {
         if (!File.Exists(path)) return null;
-        MxcException Bad(string why, Exception? inner = null) => new("MxcMachinePolicyInvalid", $"ModuleContainment in {path} can't be used, so no module is imported: {why}.", "ModuleContainment", inner: inner);
+        MxcException Bad(string why, Exception? inner = null) => new("MxcMachinePolicyInvalid", $"ModuleContainment in {path} can't be used, so no module is imported: {why}. An administrator has to correct that file.", "ModuleContainment", inner: inner);
         try
         {
             var text = File.ReadAllText(path);
             using var doc = JsonDocument.Parse(text, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) throw Bad("the file is not a JSON object");
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) throw Bad($"the file holds {doc.RootElement.ValueKind}, not a JSON object");
             JsonElement? found = null;
             foreach (var p in doc.RootElement.EnumerateObject())
             {
@@ -123,16 +123,16 @@ internal sealed class MachineContainment
             }
             if (found is null) return null;
             var result = new MachineContainment();
-            var section = ToTable(found.Value) as Hashtable ?? throw Bad("it is not an object");
+            var section = ToTable(found.Value) as Hashtable ?? throw Bad($"it is {Names.ShowValue(ToTable(found.Value))}, not an object");
             foreach (string key in section.Keys)
             {
-                if (key.Equals("AllowUserOverride", StringComparison.OrdinalIgnoreCase)) result.AllowUserOverride = section[key] is bool b ? b : throw Bad("AllowUserOverride is not true or false");
+                if (key.Equals("AllowUserOverride", StringComparison.OrdinalIgnoreCase)) result.AllowUserOverride = section[key] is bool b ? b : throw Bad($"AllowUserOverride is {Names.ShowValue(section[key])}, not true or false");
                 else if (key.Equals("Rules", StringComparison.OrdinalIgnoreCase)) result.Rules.AddRange(ParseRules(section[key], Bad));
-                else throw Bad($"'{key}' is not a known setting");
+                else throw Bad($"{Names.Show(key)} is not a known setting; these are Rules and AllowUserOverride");
             }
             return result;
         }
-        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException) { throw Bad(e.Message, e); }
+        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException) { throw Bad(Names.Clause(e.Message), e); }
     }
 
     private static object? ToTable(JsonElement e) => e.ValueKind switch
@@ -146,15 +146,23 @@ internal sealed class MachineContainment
         _ => e.GetRawText(),
     };
 
+    /// <summary>The rules in $PSModuleMxcPolicy.</summary>
+    internal static List<ContainmentRule> ParseUserRules(object? value) => ParseRules(value, static (why, e) => new MxcException("MxcDefaultPolicyInvalid",
+        $"$PSModuleMxcPolicy can't be used, so no module is imported: {why}. Correct the variable: it holds one or more rules such as @{{ Match = @{{ Name = 'Contoso*' }}; MxcPolicy = 'Untrusted' }}.", "PSModuleMxcPolicy", inner: e)).ToList();
+
     /// <summary>Rules from JSON or from $PSModuleMxcPolicy, which has the same shape as hashtables.</summary>
     internal static IEnumerable<ContainmentRule> ParseRules(object? value, Func<string, Exception?, MxcException> bad)
     {
         value = value is PSObject o ? o.BaseObject : value;
         if (value is Hashtable single) value = new object?[] { single };
-        if (value is not IEnumerable list || value is string) throw bad("Rules is not a list", null);
+        if (value is not IEnumerable list || value is string) throw bad($"the rules are {Names.ShowValue(value)}, not a list", null);
+        var number = 0;
         foreach (var raw in list)
         {
-            if ((raw is PSObject p ? p.BaseObject : raw) is not Hashtable t) throw bad("a rule is not an object", null);
+            number++;
+            MxcException Wrong(string why) => bad($"rule {number}: {why}", null);
+            var plain = raw is PSObject p ? p.BaseObject : raw;
+            if (plain is not Hashtable t) throw Wrong($"it is {Names.ShowValue(plain)}, not an object");
             var rule = new ContainmentRule();
             var hasPolicy = false;
             foreach (string key in t.Keys)
@@ -163,7 +171,7 @@ internal sealed class MachineContainment
                 switch (key.ToLowerInvariant())
                 {
                     case "match":
-                        if (v is not Hashtable match) throw bad("Match is not an object", null);
+                        if (v is not Hashtable match) throw Wrong($"Match is {Names.ShowValue(v)}, not an object");
                         foreach (string condition in match.Keys)
                         {
                             var c = match[condition] is PSObject x ? x.BaseObject : match[condition];
@@ -173,13 +181,13 @@ internal sealed class MachineContainment
                                 case "path" when c is string: rule.PathPattern = (string)c; break;
                                 case "publisher" when c is string: rule.Publisher = (string)c; break;
                                 case "signed" when c is bool: rule.Signed = (bool)c; break;
-                                default: throw bad($"the condition '{condition}' is unknown or has the wrong type", null);
+                                default: throw Wrong($"the condition {Names.Show(condition)} with the value {Names.ShowValue(c)} is not Name, Path or Publisher with a text, or Signed with true or false");
                             }
                         }
                         break;
                     case "mxcpolicy":
-                        rule.Policy = v is null or string or MxcPolicy ? v : throw bad("MxcPolicy is not a policy name or path", null);
-                        if (v is "") throw bad("MxcPolicy is empty", null);
+                        rule.Policy = v is null or string or MxcPolicy ? v : throw Wrong($"MxcPolicy is {Names.ShowValue(v)}, not a policy name or path");
+                        if (v is "") throw Wrong("MxcPolicy is an empty text; use null to exempt modules");
                         hasPolicy = true;
                         break;
                     case "languagemode":
@@ -188,13 +196,13 @@ internal sealed class MachineContainment
                             null => null,
                             PSLanguageMode m => m,
                             string s when Enum.TryParse<PSLanguageMode>(s, true, out var m) && Enum.IsDefined(m) => m,
-                            _ => throw bad("LanguageMode is not a language mode", null),
+                            _ => throw Wrong($"LanguageMode is {Names.ShowValue(v)}, not one of {string.Join(", ", Enum.GetNames<PSLanguageMode>())}"),
                         };
                         break;
-                    default: throw bad($"'{key}' is not a known rule setting", null);
+                    default: throw Wrong($"{Names.Show(key)} is not a known setting; these are Match, MxcPolicy and LanguageMode");
                 }
             }
-            if (!hasPolicy) throw bad("a rule has no MxcPolicy; use null to exempt modules", null);
+            if (!hasPolicy) throw Wrong("it has no MxcPolicy; use null to exempt modules");
             yield return rule;
         }
     }
@@ -235,7 +243,7 @@ internal static class ContainmentPlanner
             policy = null;
             if (rule is null && defaultRules is not null)
             {
-                var user = ContainmentRule.Decide(MachineContainment.ParseRules(defaultRules, (why, e) => new MxcException("MxcDefaultPolicyInvalid", $"$PSModuleMxcPolicy can't be used: {why}.", "PSModuleMxcPolicy", inner: e)), module, Signature, canVerify, strict: false);
+                var user = ContainmentRule.Decide(MachineContainment.ParseUserRules(defaultRules), module, Signature, canVerify, strict: false);
                 if (user?.Policy is not null) { policy = policies.Resolve(user.Policy, sessionState).Clone(); ruleMode = user.LanguageMode; }
             }
         }
@@ -249,8 +257,8 @@ internal static class ContainmentPlanner
         }
         if (policy is null)
             throw new MxcException("MxcPolicyRequired", module.Mxc?.Required == true
-                ? $"{module.Name} must be contained (Required in the Mxc key of its manifest), but no policy applies to it. Pass -MxcPolicy."
-                : $"No policy applies to {module.Name}. Pass -MxcPolicy, or use Import-Module to load it in this process.", "MxcPolicy");
+                ? $"{module.Name} must be contained (Required in the Mxc key of {module.Path}), but no policy applies to it. Pass one with -MxcPolicy; New-MxcPolicy -ForModule {module.Name} makes one."
+                : $"{module.Name} was not imported, because no policy applies to it. Pass one with -MxcPolicy; New-MxcPolicy -ForModule {module.Name} makes one. To load the module in this process instead, use Import-Module.", "MxcPolicy");
         policy = policy.Clone();
         policy.Name ??= given?.Name ?? module.Name;
 
@@ -267,8 +275,12 @@ internal static class ContainmentPlanner
         if (request.Session is { } session)
         {
             // A running container can't be narrowed, so it must already be at least as strict as the result.
-            if (session.Options.LanguageMode != side.LanguageMode || session.Options.EndpointLanguageMode != side.EndpointLanguageMode || policies.GetHash(session.Policy) != policies.GetHash(policy))
-                throw new MxcException("MxcSessionMismatch", $"The session {session.Name} can't be used for {module.Name}: the policy, language mode or state settings that apply to the module differ from the session's.", "MxcSession", policy);
+            var differ = new List<string>();
+            if (session.Options.LanguageMode != side.LanguageMode) differ.Add($"LanguageMode is {side.LanguageMode} for the module and {session.Options.LanguageMode} in the session");
+            if (session.Options.EndpointLanguageMode != side.EndpointLanguageMode) differ.Add($"EndpointLanguageMode is {side.EndpointLanguageMode} for the module and {session.Options.EndpointLanguageMode} in the session");
+            if (policies.GetHash(session.Policy) != policies.GetHash(policy)) differ.Add($"the policy that applies to the module ({policy}) is not the session's ({session.Policy})");
+            if (differ.Count > 0)
+                throw new MxcException("MxcSessionMismatch", $"The session {session.Name} can't be used for {module.Name}: {string.Join("; ", differ)}. Import the module without -MxcSession, which starts a session that fits, or make a session with these settings.", "MxcSession", policy);
         }
         Check(module, policy, request.AllowUnenforced, warn);
         return policy;
@@ -304,7 +316,7 @@ internal static class ContainmentPlanner
             : r.EnvironmentBackflow is { } b && b.Except(side.EnvironmentBackflow, StringComparer.OrdinalIgnoreCase).Any() ? "EnvironmentBackflow"
             : r.OnUngrantedLocation is { } u && u != side.OnUngrantedLocation && u != MxcUngrantedLocation.Error ? "OnUngrantedLocation" : null;
         if (field is not null)
-            throw new MxcException("MxcMachinePolicyOverride", $"The machine policy for {module.Name} does not allow -{field} to loosen it.", field, machine);
+            throw new MxcException("MxcMachinePolicyOverride", $"{module.Name} was not imported: the machine's policy for it, {machine}, does not allow -{field} to loosen it. Leave -{field} out. Only an administrator can change the rule, in {MachineContainment.ConfigPath}.", field, machine);
     }
 
     /// <summary>Refusals that hold for every contained import.</summary>
@@ -312,7 +324,7 @@ internal static class ContainmentPlanner
     {
         var policies = MxcServices.Get<IMxcPolicyService>();
         if (PermissiveField(policy) is { } field)
-            throw new MxcException("MxcPermissivePolicy", $"The policy {policy} was refused for {module.Name}: {field} allows what it should deny. Permissive runs are only for Invoke-MxcLearning.", field, policy);
+            throw new MxcException("MxcPermissivePolicy", $"The policy {policy} was refused for {module.Name}: {field} allows what it should deny. Take that setting out of the policy. To record what the module needs, use Invoke-MxcLearning.", field, policy);
         // The host loads script from the proxy cache and policies from their stores. A container that could change or
         // replace those files could run code in the host (design D34), so -AllowUnenforced doesn't lift this.
         if (policies.FindWritableHostFolder(policy) is { } trusted)
@@ -321,7 +333,7 @@ internal static class ContainmentPlanner
         if (gaps.Count > 0)
         {
             var list = string.Join("; ", gaps.Select(g => $"{g.Field} ({g.Backend}: {g.Reason})"));
-            if (!allowUnenforced) throw new MxcException("MxcUnenforcedPolicy", $"The policy {policy} was refused for {module.Name}, because part of it would not be enforced here: {list}. Use -AllowUnenforced to accept that.", gaps[0].Field, policy);
+            if (!allowUnenforced) throw new MxcException("MxcUnenforcedPolicy", $"The policy {policy} was refused for {module.Name}, because part of it would not be enforced here: {list}. Take those fields out of the policy, or accept the gaps with -AllowUnenforced.", gaps[0].Field, policy);
             warn($"{module.Name} (MXC {policy}): not enforced here: {list}.");
         }
         if (!policies.IsPathGranted(policy, module.Path, write: false))
@@ -339,7 +351,7 @@ internal static class ContainmentPlanner
                 using var doc = JsonDocument.Parse(json);
                 if (Find(doc.RootElement, section) is { } field) return field;
             }
-            catch (JsonException e) { throw new MxcException("MxcPolicyInvalid", $"The section {section} of policy {policy} is not valid JSON.", section, policy, e); }
+            catch (JsonException e) { throw new MxcException("MxcPolicyInvalid", $"The policy {policy} was refused: its section {section} is not valid JSON: {Names.Clause(e.Message)}. Correct that section.", section, policy, e); }
         }
         return null;
 

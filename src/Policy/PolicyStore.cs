@@ -65,7 +65,7 @@ internal static partial class PolicyStore
         try { files = Directory.GetFiles(root); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            throw new MxcException("MxcPolicyUnreadable", $"The {scope} policy store '{root}' cannot be read: {e.Message}", inner: e);
+            throw new MxcException("MxcPolicyUnreadable", $"The {scope} policy store '{root}' cannot be read: {e.Message} Check that your account may list that folder.", inner: e);
         }
         return files
             .Where(f => f.EndsWith(Extension, StringComparison.OrdinalIgnoreCase))
@@ -91,7 +91,7 @@ internal static partial class PolicyStore
     {
         var other = PathRules.IsDevicePath(path) ? "is a device path; write it without the prefix"
             : PathRules.ShareProblem(System.IO.Path.GetFullPath(path));
-        if (other is not null) throw new MxcException("MxcPolicyUnreadable", $"'{path}' {other}.");
+        if (other is not null) throw new MxcException("MxcPolicyUnreadable", $"'{path}' {other}. A policy file is named by its plain local path.");
 
         var links = new List<string>();
         var followed = PathRules.Physical(Plain(path), links) is not null;
@@ -105,7 +105,7 @@ internal static partial class PolicyStore
                 throw new MxcException("MxcPolicyLink",
                     $"'{link}' is a link inside the {scope} policy store. Where such a link leads is not checked, so a container might be able to replace what is there. Copy the file into the store instead, or make the whole store folder a link.");
             if (!followed && PathRules.IsUnder(path, root, StringComparison.OrdinalIgnoreCase))
-                throw new MxcException("MxcPolicyLink", $"The links in '{path}', inside the {scope} policy store, cannot be followed.");
+                throw new MxcException("MxcPolicyLink", $"The links in '{path}', inside the {scope} policy store, cannot be followed. Put the file itself there in place of the link.");
         }
 
         // Windows resolves '..' and either separator as text. Elsewhere the walk takes them as the kernel does.
@@ -128,7 +128,7 @@ internal static class PolicyFile
             // Before asking whether they exist: a link to nothing is still a link.
             PolicyStore.CheckPath(path);
             PolicyStore.CheckPath(sidecar);
-            if (!File.Exists(path)) throw new MxcException("MxcPolicyNotFound", $"There is no policy file '{path}'.");
+            if (!File.Exists(path)) throw new MxcException("MxcPolicyNotFound", $"There is no policy file '{path}'. Check the path, or list the registered policies with Get-MxcPolicy.");
             var policy = PolicyJson.Parse(File.ReadAllText(path));
             if (File.Exists(sidecar)) PolicyJson.ReadSidecar(File.ReadAllText(sidecar), policy);
             var file = Path.GetFileName(path);
@@ -137,18 +137,29 @@ internal static class PolicyFile
             policy.Name ??= file;
             return policy;
         }
-        catch (MxcException e) when (e.ErrorId != "MxcPolicyNotFound") { throw new MxcException(e.ErrorId, $"{path}: {e.Message}", e.Field, e.Policy, e); }
+        catch (MxcException e) when (e.ErrorId != "MxcPolicyNotFound")
+        {
+            throw new MxcException(e.ErrorId, $"Reading the MXC policy file '{path}' failed: {e.Message}", e.Field, e.Policy, e);
+        }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            throw new MxcException("MxcPolicyUnreadable", $"{path}: {e.Message}", inner: e);
+            throw new MxcException("MxcPolicyUnreadable",
+                $"Reading the MXC policy file '{path}' failed: {e.Message} Check that your account may read it and that no other program holds it open.", inner: e);
         }
     }
 
     public static void Save(MxcPolicy policy, string path)
     {
-        PolicyValidator.Validate(policy);
-        PolicyStore.CheckPath(path);
-        PolicyStore.CheckPath(SidecarPath(path));
+        try
+        {
+            PolicyValidator.Validate(policy);
+            PolicyStore.CheckPath(path);
+            PolicyStore.CheckPath(SidecarPath(path));
+        }
+        catch (MxcException e)
+        {
+            throw new MxcException(e.ErrorId, $"The MXC policy was not written to '{path}': {e.Message}", e.Field, e.Policy, e);
+        }
         File.WriteAllText(path,PolicyJson.Write(PolicyJson.Document(policy, process: null), indented: true) + "\n");
         File.WriteAllText(SidecarPath(path), PolicyJson.Write(PolicyJson.Sidecar(policy), indented: true) + "\n");
     }

@@ -42,6 +42,7 @@ internal sealed class MxcCommandLookup
     private readonly EventHandler<CommandLookupEventArgs>? _previous;
     private readonly EventHandler<CommandLookupEventArgs> _handler;
     private bool _removed;
+    private bool _warned;
 
     private MxcCommandLookup(CommandInvocationIntrinsics commands)
     {
@@ -85,7 +86,7 @@ internal sealed class MxcCommandLookup
     {
         // Its failure must not keep ours from running.
         try { _previous?.Invoke(sender, e); }
-        catch (Exception x) when (x is not PipelineStoppedException) { }
+        catch (Exception x) when (x is not PipelineStoppedException) { WarnOfPrevious(e.CommandName, x); }
         if (_removed || s_suppressed > 0 || e.Command is not ApplicationInfo program) return;
 
         ScriptBlock? replacement;
@@ -97,12 +98,32 @@ internal sealed class MxcCommandLookup
         }
         catch (Exception x)
         {
-            replacement = ScriptBlock.Create("throw '" + CodeGeneration.EscapeSingleQuotedStringContent(
-                $"'{program.Name}' was not run: it could not be decided how to contain it. {x.Message}") + "'");
+            replacement = MxcRedirectedProgram.Refuse(program.Path, new MxcRefusalException("MxcContainmentUndecided",
+                $"'{program.Name}' was not run: how to contain it could not be decided: {x.Message} " +
+                "Check the value of $PSNativeCommandMxcPolicy, and the -MxcPolicy of the statement.", x));
         }
         if (replacement is null) return;
         e.CommandScriptBlock = replacement;
         e.StopSearch = true;
+    }
+
+    // Once: this runs at every lookup. It is written to the host, which takes no command lookup and no preference of the
+    // caller, either of which could end this handler before it has contained the program.
+    private void WarnOfPrevious(string command, Exception failure)
+    {
+        if (_warned) return;
+        _warned = true;
+        try
+        {
+            ScriptBlock.Create("$Host.UI.WriteWarningLine($args[0])").InvokeReturnAsIs(MxcTerminalText.Output(
+                $"The command lookup handler that was set before Microsoft.PowerShell.Mxc was imported failed at '{command}': " +
+                $"{failure.Message} Containment goes on without it. Fix or remove that $ExecutionContext.InvokeCommand." +
+                "PostCommandLookupAction. This is said once."));
+        }
+        catch (Exception x) when (x is not PipelineStoppedException)
+        {
+            // A warning that cannot be shown must not keep the program from being contained.
+        }
     }
 
     // $ExecutionContext.InvokeCommand.GetCommand, which modules and prompts use, asks where a program is and does not run
@@ -152,13 +173,16 @@ internal sealed class MxcCommandLookup
     {
         s_programs[program.Path] = program;
         return s_blocks.GetOrAdd((shell ? "shell:" : "native:") + program.Path, _ => ScriptBlock.Create(
-            "begin { $__mxcRun = [Microsoft.PowerShell.Mxc.MxcRedirectedProgram]::Create($ExecutionContext, $MyInvocation, '" +
-            CodeGeneration.EscapeSingleQuotedStringContent(program.Path) + "', " + (shell ? "$true" : "$false") + "); " +
+            "begin { try { $__mxcRun = [Microsoft.PowerShell.Mxc.MxcRedirectedProgram]::Create($ExecutionContext, $MyInvocation, '" +
+            CodeGeneration.EscapeSingleQuotedStringContent(program.Path) + "', " + (shell ? "$true" : "$false") + ") } " +
+            "catch { throw [Microsoft.PowerShell.Mxc.MxcRedirectedProgram]::Refusal($_) }; " +
             "$__mxcRun.Begin($MyInvocation.ExpectingInput, $ExecutionContext) }\n" +
             "process { if ($MyInvocation.ExpectingInput) { $__mxcRun.Process($_) } }\n" +
             "end { $__mxcRun.End() }"));
     }
 
     internal static ApplicationInfo Program(string path) => s_programs.TryGetValue(path, out var program)
-        ? program : throw new InvalidOperationException($"'{path}' was not looked up.");
+        ? program : throw new MxcRefusalException("MxcProgramNotLookedUp",
+            $"'{path}' was not run: this module's command lookup did not record it. " +
+            "Run a program contained with Invoke-MxcNative instead of calling MxcRedirectedProgram.");
 }

@@ -25,8 +25,29 @@ internal static class PolicyValidator
 
     private static readonly string[] s_reservedCapabilities = { "learningModeLogging", "permissiveLearningMode" };
 
-    public static MxcException Invalid(string field, string reason, MxcPolicy? policy = null, string errorId = "MxcInvalidPolicy") =>
-        new(errorId, $"{field}: {reason}.", field, policy);
+    /// <summary>A refusal: what could not be done, the field and what is wrong with its value, and what to do.</summary>
+    /// <param name="next">What to do, where the field alone does not say it.</param>
+    /// <param name="goal">What was being done, where it was not the use of one policy.</param>
+    public static MxcException Invalid(string field, string reason, MxcPolicy? policy = null, string errorId = "MxcInvalidPolicy",
+        string? next = null, string? goal = null, Exception? inner = null) =>
+        new(errorId, $"{goal ?? Subject(policy) + " cannot be used"}: {field}: {reason.TrimEnd('.')}. {next ?? NextStep(field)}", field, policy, inner);
+
+    private static string Subject(MxcPolicy? policy) => string.IsNullOrEmpty(policy?.Name) ? "The MXC policy" : $"MXC policy '{policy.Name}'";
+
+    private static string NextStep(string field) => field.Split('.', '[')[0] switch
+    {
+        "version" => $"Set \"version\" to \"{SchemaVersion}\" in the policy file.",
+        "containment" => "Choose one with New-MxcPolicy -Containment, or correct \"containment\" in the policy file; Get-MxcBackend lists what this machine has.",
+        "filesystem" => $"Correct or remove that entry of {field.Split('[')[0]} in the policy file, or build the policy again with New-MxcPolicy and Add-MxcFileRule.",
+        "network" => "Correct or remove that rule in the policy file, or build the policy again with New-MxcPolicy and Add-MxcNetworkRule.",
+        "ui" => "Set it with Set-MxcUiRule, or correct \"ui\" in the policy file.",
+        "processContainer" => "Correct the policy's Capabilities property or the processContainer section of its file.",
+        "process" => "Correct the command, working directory, timeout or environment of the launch.",
+        "powershell" => "Correct it in the policy's .ps.json file; Set-MxcEnvironmentRule sets the environment rules.",
+        "wslc" => "Change it with Set-MxcWslcConfig, or edit the wslc section of the policy file.",
+        "microvm" => "Change it with Set-MxcMicroVmConfig, or edit the microvm section of the policy file.",
+        _ => $"Correct or remove \"{field}\" in the policy file.",
+    };
 
     /// <summary>Throws an <see cref="MxcException"/> naming the first field at fault.</summary>
     public static void Validate(MxcPolicy policy)
@@ -92,7 +113,7 @@ internal static class PolicyValidator
         {
             var name = capabilities[i];
             if (string.IsNullOrWhiteSpace(name) || name.Contains(','))
-                throw Invalid($"{Field}[{i}]", "must be one capability name", policy);
+                throw Invalid($"{Field}[{i}]", $"'{name}' must be one capability name", policy);
             if (s_reservedCapabilities.Contains(name, StringComparer.OrdinalIgnoreCase))
                 throw Invalid($"{Field}[{i}]", $"'{name}' turns on learning mode and is reserved", policy);
         }
@@ -103,7 +124,7 @@ internal static class PolicyValidator
         if (!ExtensionSections.Contains(name)) throw Invalid(name, "is not a field of MXC schema " + SchemaVersion, policy);
         JsonNode? node;
         try { node = JsonNode.Parse(json); }
-        catch (JsonException e) { throw Invalid(name, "is not valid JSON: " + e.Message, policy); }
+        catch (JsonException e) { throw Invalid(name, "is not valid JSON: " + e.Message, policy, inner: e); }
         if (s_objectSections.Contains(name) && node is not JsonObject) throw Invalid(name, "must be an object", policy);
         if (name != "processContainer") return;
 
@@ -128,18 +149,22 @@ internal static class PolicyValidator
     private static void ValidateSidecar(MxcPolicy policy)
     {
         var s = policy.Sidecar ?? throw Invalid("powershell", "is missing", policy);
-        if (!Enum.IsDefined(s.StateSync)) throw Invalid("powershell.stateSync", "is not a known value", policy);
-        if (!Enum.IsDefined(s.OnUngrantedLocation)) throw Invalid("powershell.onUngrantedLocation", "is not a known value", policy);
-        if (!Enum.IsDefined(s.LanguageMode)) throw Invalid("powershell.languageMode", "is not a known value", policy);
-        if (!Enum.IsDefined(s.EndpointLanguageMode)) throw Invalid("powershell.endpointLanguageMode", "is not a known value", policy);
-        if (s.FusionPreference is { } f && !Enum.IsDefined(f)) throw Invalid("powershell.fusionPreference", "is not a known value", policy);
+        void Known<T>(T value, string field) where T : struct, Enum
+        {
+            if (!Enum.IsDefined(value)) throw Invalid(field, $"'{value}' is not one of {string.Join(", ", Enum.GetNames<T>())}", policy);
+        }
+        Known(s.StateSync, "powershell.stateSync");
+        Known(s.OnUngrantedLocation, "powershell.onUngrantedLocation");
+        Known(s.LanguageMode, "powershell.languageMode");
+        Known(s.EndpointLanguageMode, "powershell.endpointLanguageMode");
+        if (s.FusionPreference is { } fusion) Known(fusion, "powershell.fusionPreference");
         if (s.EnvironmentAllow is null || s.EnvironmentAllow.Any(string.IsNullOrEmpty)) throw Invalid("powershell.environment.allow", "has an empty pattern", policy);
         if (s.EnvironmentDeny is null || s.EnvironmentDeny.Any(string.IsNullOrEmpty)) throw Invalid("powershell.environment.deny", "has an empty pattern", policy);
         if (s.EnvironmentBackflow is null || s.EnvironmentBackflow.Any(string.IsNullOrEmpty)) throw Invalid("powershell.environmentBackflow", "has an empty pattern", policy);
         foreach (var pattern in s.EnvironmentAllow.Concat(s.EnvironmentDeny).Concat(s.EnvironmentBackflow))
         {
             try { _ = WildcardPattern.Get(pattern, WildcardOptions.None).IsMatch("x"); }
-            catch (WildcardPatternException e) { throw Invalid("powershell.environment", $"'{pattern}' is not a valid wildcard pattern: {e.Message}", policy); }
+            catch (WildcardPatternException e) { throw Invalid("powershell.environment", $"'{pattern}' is not a valid wildcard pattern: {e.Message}", policy, inner: e); }
         }
     }
 }

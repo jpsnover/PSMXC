@@ -56,11 +56,11 @@ internal sealed partial class Server
             try
             {
                 var payload = new[] { e.Sender, e.MessageData }.Concat(e.SourceArgs ?? Array.Empty<object>()).Select(v => v is null ? null : Sendable(v, undo)).ToArray();
-                if (payload.Length > Framing.MaxPayload) throw new PSArgumentException("it has too many arguments");
+                if (payload.Length > Framing.MaxPayload) throw new PSArgumentException($"it has {payload.Length - 2} arguments, and at most {Framing.MaxPayload - 2} can be sent. Raise it with one array as its MessageData");
                 TakeCredit(o);
                 Send(new JsonObject { ["k"] = "event", ["i"] = o.Id, ["s"] = o.Stage, ["source"] = e.SourceIdentifier }, payload);
             }
-            catch (Exception x) when (x is not PipelineStoppedException) { Warn($"The event '{e.SourceIdentifier}' could not be sent to the host: {x.Message}"); }
+            catch (Exception x) when (x is not PipelineStoppedException) { Warn($"The event '{e.SourceIdentifier}' could not be sent to the host, which therefore does not see it: {x.Message}"); }
             finally { while (undo.TryPop(out var step)) step(); }
         }
 

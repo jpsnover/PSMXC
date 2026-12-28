@@ -180,7 +180,10 @@ public sealed class GetMxcBackendCommand : MxcPolicyCmdlet
         var executor = Executor.Find();
         if (executor is null)
             WriteWarning($"The MXC executor ({Executor.FileName}) was not found, so what this machine has could not be probed. Set MXC_EXEC_PATH to its path. Launching does not need it.");
-        var probe = executor is null ? null : Executor.Probe();
+        string? unprobed = null;
+        var probe = executor is null ? null : Executor.Probe(out unprobed);
+        if (unprobed is not null)
+            WriteWarning($"Whether this machine has the backends that MXC is asked about is not known, so they are listed as not probed. {unprobed}. Run that command to see what is wrong, then start a new PowerShell session.");
         var platform = Backends.Current;
         var preferred = Backends.Resolve("process", platform);
 
@@ -189,7 +192,9 @@ public sealed class GetMxcBackendCommand : MxcPolicyCmdlet
             bool? available = Backends.PlatformOf(backend) != platform ? false
                 : executor is null ? null
                 : backend == Backends.Wslc ? WslcRules.Available()
-                : backend == Backends.MicroVm ? MicroVmRules.Available() : Present(backend, probe);
+                : backend == Backends.MicroVm ? MicroVmRules.Available()
+                // Not "no" when the probe failed: that was not found out. Seatbelt is not asked about.
+                : unprobed is not null && backend != Backends.Seatbelt ? null : Present(backend, probe);
             // Unprobed, only the backend 'Process' means is worth listing.
             if (!All && !(available ?? backend == preferred)) continue;
             WriteObject(Describe(backend, available, backend == preferred, probe));

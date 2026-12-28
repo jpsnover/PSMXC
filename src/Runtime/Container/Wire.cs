@@ -58,10 +58,10 @@ internal sealed class Framing
             if ((item is PSObject p ? p.BaseObject : item) is not string s || !s.StartsWith(_token, StringComparison.Ordinal)) return false;
             try { _header = JsonNode.Parse(s[_token.Length..], documentOptions: new JsonDocumentOptions { MaxDepth = 16 }) as JsonObject; }
             catch (JsonException e) { throw new FormatException("a message header is not JSON", e); }
-            if (_header is null) throw new FormatException("a message header is not an object");
+            if (_header is null) throw new FormatException("a message header is JSON but not an object");
             var probe = new Message(_header, Array.Empty<object?>());
             var count = probe.Number("c", 0);
-            if (count is < 0 or > MaxPayload) throw new FormatException("a message has too many parts");
+            if (count is < 0 or > MaxPayload) throw new FormatException($"a message has {count} parts, and at most {MaxPayload} are allowed");
             _payload = count == 0 ? Array.Empty<object?>() : new object?[count];
             _nulls = probe.Items("z").Select(n => n is JsonValue v && v.TryGetValue(out int i) ? i : -1).ToHashSet();
             _next = 0;

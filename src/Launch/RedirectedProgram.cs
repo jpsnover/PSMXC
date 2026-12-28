@@ -1,8 +1,10 @@
 using System.Collections;
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Management.Automation;
 using System.Management.Automation.Language;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 
 namespace Microsoft.PowerShell.Mxc;
 
@@ -13,6 +15,30 @@ namespace Microsoft.PowerShell.Mxc;
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class MxcRedirectedProgram
 {
+    private static readonly ConcurrentDictionary<string, ErrorRecord> s_refused = new(StringComparer.Ordinal);
+
+    /// <summary>A script block that refuses to run the program at this path, saying why.</summary>
+    internal static ScriptBlock Refuse(string path, MxcRefusalException why)
+    {
+        s_refused[path] = why.ErrorRecord;
+        return ScriptBlock.Create("throw [Microsoft.PowerShell.Mxc.MxcRedirectedProgram]::Refused('" +
+            CodeGeneration.EscapeSingleQuotedStringContent(path) + "')");
+    }
+
+    /// <summary>For the script block of Refuse.</summary>
+    public static ErrorRecord? Refused(string path) => s_refused.TryGetValue(path, out var record) ? record : null;
+
+    /// <summary>
+    /// What the script block throws for what it caught: a refusal of this module's as its own record, with its ErrorId,
+    /// and anything else as it came.
+    /// </summary>
+    public static ErrorRecord Refusal(ErrorRecord caught)
+    {
+        for (var e = caught.Exception; e is not null; e = e.InnerException)
+            if (e is MxcRefusalException refusal) return refusal.ErrorRecord;
+        return caught;
+    }
+
     public static SteppablePipeline Create(EngineIntrinsics engine, InvocationInfo invocation, string path, bool shell)
     {
         var program = MxcCommandLookup.Program(path);
@@ -28,7 +54,7 @@ public static class MxcRedirectedProgram
             policy = MxcCommandLookup.NativePolicy();
             // A statement can hold one pwsh with -MxcPolicy and one without: the second is not ours to change.
             if (policy is null)
-                throw new InvalidOperationException(
+                throw new MxcRefusalException("MxcPwshStatementMixed",
                     $"'{program.Name}' was not run: its statement also starts a pwsh with -MxcPolicy. Put the two in separate statements.");
             (command, parameters) = Native(program, arguments, policy);
         }
@@ -47,7 +73,9 @@ public static class MxcRedirectedProgram
     private static (CmdletInfo, Hashtable) Shell(EngineIntrinsics engine, InvocationInfo invocation, ApplicationInfo program,
         NativeArguments arguments, object? policy)
     {
-        if (policy is null) throw new InvalidOperationException("-MxcPolicy of pwsh needs a policy.");
+        if (policy is null)
+            throw new MxcRefusalException("MxcPolicyRequired",
+                $"'{program.Name}' was not run: its -MxcPolicy has no value. Write pwsh -MxcPolicy with a policy or its name.");
         var common = new Hashtable { ["MxcPolicy"] = policy };
         if (arguments.TakeSwitch("AllowUnenforced")) common["AllowUnenforced"] = true;
         // The host's own checks use it, as they must before the container starts.
@@ -117,8 +145,9 @@ internal sealed class NativeArguments
         _arguments = arguments;
     }
 
-    private static Exception Unsupported(string what) => new InvalidOperationException(
-        $"The program was not run: this PowerShell version does not let its arguments be read ({what}).");
+    private static Exception Unsupported(string what) => new MxcRefusalException("MxcNativeArgumentsUnreadable",
+        $"The program was not run: PowerShell {MxcRefusalException.PowerShellVersion} does not let its arguments be read ({what}). " +
+        "Run it with Invoke-MxcNative -MxcPolicy, -MxcFilePath and -MxcArgumentList, which take them directly.");
 
     private static object Member(object target, string name) =>
         target.GetType().GetProperty(name, Any)?.GetValue(target) ?? throw Unsupported(name);
@@ -252,7 +281,11 @@ internal sealed class NativeArguments
                 ?? throw Unsupported("BindParameters");
             bind.Invoke(binder, new object[] { _arguments });
         }
-        catch (TargetInvocationException e) when (e.InnerException is not null) { throw e.InnerException; }
+        catch (TargetInvocationException e) when (e.InnerException is not null)
+        {
+            ExceptionDispatchInfo.Throw(e.InnerException); // As it was thrown, with its stack.
+            throw;
+        }
 
         var style = Member(binder, "ArgumentPassingStyle").ToString();
         var list = ((IEnumerable)Member(binder, "ArgumentList")).Cast<object?>().Select(a => a?.ToString() ?? "").ToArray();

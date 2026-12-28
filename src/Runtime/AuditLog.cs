@@ -23,17 +23,28 @@ internal static class AuditLog
         var policy = request.Policy;
         var hash = "-";
         try { hash = policies.GetHash(policy); }
-        catch (Exception e) { Report($"The policy of the MXC launch could not be hashed for the system log: {e.Message}"); }
+        catch (Exception e)
+        {
+            Report($"The policy '{policy}' of the MXC launch could not be hashed for the system log: {ContainerFault.Clause(e.Message)}. The record has no hash. Check the policy with Test-MxcPolicy.");
+        }
         try
         {
             Writer($"MXC launch: kind={Clean(request.Kind ?? "-")} policy=\"{Clean(policy.Name ?? "")}\" hash={hash} containment={Clean(policy.Containment)}" +
                    $" pid={processId} executable=\"{Clean(request.Executable ?? "-")}\"" + (request.Permissive ? " permissive=true" : "") +
                    (request.AllowUnenforced ? " allowUnenforced=true" : ""));
         }
-        catch (Exception e) { Report($"The MXC launch could not be written to the system log: {e.Message}"); }
+        catch (Exception e)
+        {
+            Report($"The MXC launch under policy '{policy}' (process {processId}) could not be written to the system log: {ContainerFault.Clause(e.Message)}. " +
+                $"The container runs, and there is no record of it. Check that {(OperatingSystem.IsWindows() ? "you can write to the 'Windows PowerShell' event log" : $"a system log listens at '{SyslogPath}'")}.");
+        }
 
         // The container runs already, and only the caller of Start can end it. So this must not keep it from them.
-        void Report(string text) { try { request.AuditFailed?.Invoke(text); } catch (Exception) { } }
+        void Report(string text)
+        {
+            try { request.AuditFailed?.Invoke(text); }
+            catch (Exception) { /* The warning is what failed, so there is nowhere left to say it. */ }
+        }
     }
 
     private static string Clean(string value) =>

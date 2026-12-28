@@ -31,14 +31,14 @@ internal sealed class LabelledHost : PSHost, IHostSupportsInteractiveSession
     public override PSHostUserInterface? UI => _ui;
 
     public override void SetShouldExit(int exitCode) { } // Ends the container's own shell, never this one.
-    public override void EnterNestedPrompt() => throw new NotSupportedException("A contained command cannot open a nested prompt.");
-    public override void ExitNestedPrompt() => throw new NotSupportedException("A contained command cannot close a nested prompt.");
+    public override void EnterNestedPrompt() => throw new NotSupportedException("A contained command cannot open a nested prompt here (EnterNestedPrompt). Have it ask with Read-Host or a choice instead.");
+    public override void ExitNestedPrompt() => throw new NotSupportedException("A contained command cannot close a nested prompt of this PowerShell (ExitNestedPrompt). Type exit at that prompt yourself.");
 
     /// <summary>The contained runspace this host serves; only that one may be left.</summary>
     internal Runspace? Contained { get; set; }
     public bool IsRunspacePushed => _host is IHostSupportsInteractiveSession { IsRunspacePushed: true };
     public Runspace? Runspace => (_host as IHostSupportsInteractiveSession)?.Runspace;
-    public void PushRunspace(Runspace runspace) => throw new NotSupportedException("A contained command cannot enter another session.");
+    public void PushRunspace(Runspace runspace) => throw new NotSupportedException("A contained command cannot enter another session here (PushRunspace). Use Invoke-Command in it, or enter the session from your own prompt.");
     /// <summary>
     /// exit and Exit-PSSession in an entered session arrive here. Contained code can send the same call at any time, so
     /// it is ignored unless the user is in this very session: it must not end a session entered to another machine.
@@ -104,7 +104,7 @@ internal sealed class LabelledHost : PSHost, IHostSupportsInteractiveSession
         /// <summary>Asks the user something. The label must be visible whatever was written before.</summary>
         internal T Ask<T>(Func<T> ask)
         {
-            if (_noPrompt) throw new PSInvalidOperationException($"{_label} asked for input, and the session was created with -NoHostPrompt.");
+            if (_noPrompt) throw new PSInvalidOperationException($"{_label} asked for input and was refused, because the session was created with -NoHostPrompt. Pass the value as a parameter, or create the session without -NoHostPrompt.");
             lock (_terminal)
             {
                 // Contained output may have left the text hidden or in the colour of the background.
@@ -171,7 +171,7 @@ internal sealed class LabelledHost : PSHost, IHostSupportsInteractiveSession
 
         public Collection<int> PromptForChoice(string? caption, string? message, Collection<ChoiceDescription> choices, IEnumerable<int>? defaultChoices)
         {
-            if (_ui is not IHostUISupportsMultipleChoiceSelection multiple) throw new NotSupportedException("This host does not support multiple choice.");
+            if (_ui is not IHostUISupportsMultipleChoiceSelection multiple) throw new NotSupportedException($"{_label} asked for a choice of several items, which this host ('{_ui.GetType().Name}') cannot show. Pass the choice as a parameter, or run the command in a console.");
             var clean = Choices(choices);
             return Ask(() => multiple.PromptForChoice(Caption(caption), Message(message), clean, defaultChoices));
         }
@@ -184,7 +184,7 @@ internal sealed class LabelledHost : PSHost, IHostSupportsInteractiveSession
 
         private static void CheckCount(int count)
         {
-            if (count > MaxItems) throw new PSArgumentException($"A contained command can ask for at most {MaxItems} things at once.");
+            if (count > MaxItems) throw new PSArgumentException($"A contained command asked for {count} things at once and was refused: it can ask for at most {MaxItems}. Have it ask in several steps.");
         }
 
         public override PSCredential PromptForCredential(string caption, string message, string userName, string targetName) =>
@@ -253,6 +253,6 @@ internal sealed class LabelledHost : PSHost, IHostSupportsInteractiveSession
         public override void SetBufferContents(Coordinates origin, BufferCell[,] contents) => Draw(() => _raw.SetBufferContents(origin, contents));
         public override void SetBufferContents(Rectangle rectangle, BufferCell fill) => Draw(() => _raw.SetBufferContents(rectangle, fill));
         public override void ScrollBufferContents(Rectangle source, Coordinates destination, Rectangle clip, BufferCell fill) => Draw(() => _raw.ScrollBufferContents(source, destination, clip, fill));
-        public override BufferCell[,] GetBufferContents(Rectangle rectangle) => throw new NotSupportedException("A contained command cannot read the screen.");
+        public override BufferCell[,] GetBufferContents(Rectangle rectangle) => throw new NotSupportedException("A contained command cannot read the screen (GetBufferContents). Have it keep in a variable what it needs again.");
     }
 }

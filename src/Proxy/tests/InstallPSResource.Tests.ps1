@@ -60,6 +60,12 @@ Describe 'Install-PSResource -MxcPolicy' {
         $e[0].FullyQualifiedErrorId | Should -BeLike 'Mxc*'
         $MxcRanInHost | Should -BeNullOrEmpty
     }
+    It 'sums up at the end which of several modules have no proxy' {
+        $good = $Sessions.Metadata['AskPlain']; $Sessions.Metadata['AskPlain'] = '{'
+        try { Install-PSResource AskPlain, AskYes -MxcPolicy Mine -ErrorAction SilentlyContinue -ErrorVariable e -WarningAction SilentlyContinue -WarningVariable w } finally { $Sessions.Metadata['AskPlain'] = $good }
+        $e.Count | Should -Be 1
+        "$($w[-1])" | Should -Be '1 of 2 installed modules have no proxy yet: AskPlain 1.0.0 (MxcMetadataInvalid). The errors above say why.'
+    }
     It 'passes on what the original reports, also when the caller merges the streams' {
         Install-PSResource AskMissing -MxcPolicy Mine -ErrorVariable e -ErrorAction SilentlyContinue
         $? | Should -BeFalse

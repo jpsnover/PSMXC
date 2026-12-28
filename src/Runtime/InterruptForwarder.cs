@@ -24,7 +24,7 @@ internal static class InterruptForwarder
             if (process.HasExited) return;
             foreach (var target in Targets(process.Id, "/proc")) _ = kill(target, SigInt);
         }
-        catch (Exception) { }       // on a signal thread, where any exception would end the host
+        catch (Exception) { /* This is a signal thread, where any exception would end the host. */ }
     }
 
     private readonly record struct Entry(int Id, int Parent, int Group);

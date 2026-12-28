@@ -73,7 +73,7 @@ internal sealed partial class ReceiveLimit
     {
         if (!_partial.TryGetValue(stream, out var p))
         {
-            if (_partial.Count >= MaxStreams) throw new MxcException("MxcOutputTooLarge", "The container began too many objects without finishing them.");
+            if (_partial.Count >= MaxStreams) throw ContainerFault.TooLarge($"The container began too many objects without finishing them (more than {MaxStreams}).");
             _partial[stream] = p = new Partial();
         }
         while (data.Length > 0)
@@ -96,7 +96,7 @@ internal sealed partial class ReceiveLimit
             p.Left -= body;
             p.Size += body;
             _held += body;
-            if (_held > _max) throw new MxcException("MxcOutputTooLarge", $"The container sent an object of more than {_max >> 20} MB.");
+            if (_held > _max) throw ContainerFault.TooLarge($"The container sent an object of more than {_max >> 20} MB.");
             if (p.Left > 0) break;
             p.HeaderBytes = 0;
             if ((p.Header[16] & End) == 0) continue;
@@ -123,7 +123,7 @@ internal sealed partial class ReceiveLimit
             : p.Open && id != p.ObjectId ? "it belongs to another message"
             : fragment != (p.Open ? p.FragmentId + 1 : 0) ? "its number is out of order"
             : null;
-        if (wrong is not null) throw new MxcException("MxcProtocolError", $"The container sent an invalid fragment: {wrong}.");
+        if (wrong is not null) throw ContainerFault.Protocol($"The container sent an invalid fragment: {wrong} (object {id}, fragment {fragment}, {p.Left} bytes).");
         (p.Open, p.ObjectId, p.FragmentId) = (true, id, fragment);
     }
 }

@@ -63,7 +63,8 @@ internal sealed class FusionPlan
         if (value is null) return session?.Policy.Sidecar.FusionPreference ?? MxcFusionPreference.Proxies;
         return LanguagePrimitives.TryConvertTo(value, out MxcFusionPreference preference) ? preference
             : throw new MxcException("MxcInvalidFusionPreference",
-                $"$PSMxcFusionPreference is '{value}'. Use Proxies, ProxiesAndPureFilters or None.");
+                $"Choosing how to run the pipeline failed: $PSMxcFusionPreference is '{value}', which is not a fusion preference. " +
+                "Set it to Proxies, ProxiesAndPureFilters or None, or remove it with Remove-Variable PSMxcFusionPreference to use the policy's setting.");
     }
 
     /// <summary>True for -OutVariable and the like, by any alias or unambiguous prefix.</summary>
@@ -98,7 +99,7 @@ internal sealed class FusionPlan
 
     private void ClassifyProxy(PlannedStage stage, CommandAst ast, ProxyInfo proxy)
     {
-        if (proxy.Binding is not { } binding) { stage.Barred = "not connected to a container"; return; }
+        if (proxy.Binding is not { } binding) { stage.Barred = "not connected to a container; import its module with Import-MxcModule"; return; }
         if (proxy.Attribute.NoFusion) { stage.Barred = "marked NoFusion"; return; }
         if (Preference(_resolver.Caller, binding.Session) == MxcFusionPreference.None) { stage.Barred = "$PSMxcFusionPreference is 'None'"; return; }
         if (ast.CommandElements.Any(static e => e is VariableExpressionAst { Splatted: true })) { stage.Barred = "its arguments are splatted"; return; }

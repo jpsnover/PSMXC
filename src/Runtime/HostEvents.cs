@@ -32,7 +32,7 @@ internal sealed class HostEvents
     {
         var name = m.Text("source");
         if (string.IsNullOrWhiteSpace(name) || name.Length > MaxName || name.Any(char.IsControl) || name.StartsWith("PowerShell.", StringComparison.OrdinalIgnoreCase)) return null;
-        if (m.Payload.Length < 2) throw new FormatException("an event without its parts");
+        if (m.Payload.Length < 2) throw new FormatException($"an event with {m.Payload.Length} of the 2 parts it needs");
         return () =>
         {
             // The caller's: this runs on its pipeline thread.

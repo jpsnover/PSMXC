@@ -25,7 +25,7 @@ public sealed class InstallPSResourceCommand : ProxyCmdletBase, IDynamicParamete
     public object GetDynamicParameters()
     {
         var original = InvokeCommand.GetCommand(Original, CommandTypes.Cmdlet)
-            ?? throw new MxcException("MxcServiceMissing", "Install-PSResource needs the module Microsoft.PowerShell.PSResourceGet, which was not found.");
+            ?? throw new MxcException("MxcServiceMissing", $"Install-PSResource needs the module Microsoft.PowerShell.PSResourceGet, which was not found. Check that $env:PSModulePath has the folder it is in; PowerShell brings it along in {Path.Combine(Path.GetDirectoryName(typeof(PSObject).Assembly.Location)!, "Modules")}.");
         var parameters = new RuntimeDefinedParameterDictionary();
         foreach (var p in original.Parameters.Values)
             if (!s_common.Contains(p.Name)) parameters.Add(p.Name, new RuntimeDefinedParameter(p.Name, p.ParameterType, new Collection<Attribute>(p.Attributes.ToList())));
@@ -36,16 +36,16 @@ public sealed class InstallPSResourceCommand : ProxyCmdletBase, IDynamicParamete
     {
         // A policy that can't be used is reported before anything is installed.
         if (MxcPolicy is not null) Guard(MxcPolicy, () => CheckPolicy(MxcServices.Get<IMxcPolicyService>().Resolve(MxcPolicy, SessionState)));
-        else if (AllowUnenforced) Guard(null, () => throw new MxcException("MxcPolicyRequired", "-AllowUnenforced needs -MxcPolicy.", nameof(AllowUnenforced)));
+        else if (AllowUnenforced) Guard(null, () => throw new MxcException("MxcPolicyRequired", "Nothing was installed: -AllowUnenforced accepts the gaps of a policy, but there is no policy. Add -MxcPolicy, or leave -AllowUnenforced out.", nameof(AllowUnenforced)));
     }
 
     private void CheckPolicy(MxcPolicy policy)
     {
         if (ContainmentPlanner.PermissiveField(policy) is { } field)
-            throw new MxcException("MxcPermissivePolicy", $"Nothing was installed: in the policy {policy}, {field} allows what it should deny.", field, policy);
+            throw new MxcException("MxcPermissivePolicy", $"Nothing was installed: in the policy {policy}, {field} allows what it should deny. Take that setting out of the policy.", field, policy);
         var gaps = MxcServices.Get<IMxcPolicyService>().GetEnforcementGaps(policy);
         if (gaps.Count > 0 && !AllowUnenforced)
-            throw new MxcException("MxcUnenforcedPolicy", $"Nothing was installed: part of the policy {policy} would not be enforced here: {string.Join("; ", gaps.Select(g => $"{g.Field} ({g.Backend}: {g.Reason})"))}. Use -AllowUnenforced to accept that.", gaps[0].Field, policy);
+            throw new MxcException("MxcUnenforcedPolicy", $"Nothing was installed: part of the policy {policy} would not be enforced here: {string.Join("; ", gaps.Select(g => $"{g.Field} ({g.Backend}: {g.Reason})"))}. Take those fields out of the policy, or accept the gaps with -AllowUnenforced.", gaps[0].Field, policy);
     }
 
     protected override void ProcessRecord()
@@ -81,14 +81,18 @@ public sealed class InstallPSResourceCommand : ProxyCmdletBase, IDynamicParamete
         return names is null || names.Any(x => WildcardPattern.Get(x, WildcardOptions.IgnoreCase | WildcardOptions.CultureInvariant).IsMatch(name));
     }
 
+    private int _proxies;
+    private readonly List<string> _failed = new();
+
     /// <summary>The module is installed by now, so a failure here is reported and doesn't stop the rest.</summary>
     private void MakeProxy(PSObject item)
     {
+        _proxies++;
         string name = Property(item, "Name")!, version = Property(item, "Version") ?? "", location = Property(item, "InstalledLocation") ?? "";
         try
         {
             var manifest = new[] { Path.Combine(location, name, version), Path.Combine(location, name), location }.Select(f => Path.Combine(f, name + ".psd1")).FirstOrDefault(f => Path.IsPathFullyQualified(f) && File.Exists(f))
-                ?? throw new MxcException("MxcModuleNotFound", $"the installed module was not found below '{location}'");
+                ?? throw new MxcException("MxcModuleNotFound", $"{name}.psd1 was not found below '{location}'. Get-InstalledPSResource {name} shows where the module is.");
             var module = ModuleSource.Resolve(name, manifest, null);
             module.StartHashing();
             var request = new ContainmentRequest(MxcPolicy, null, null, null, null, null, null, AllowUnenforced);
@@ -106,8 +110,14 @@ public sealed class InstallPSResourceCommand : ProxyCmdletBase, IDynamicParamete
         catch (Exception e) when (e is MxcException or IOException or UnauthorizedAccessException)
         {
             var x = e as MxcException;
-            WriteError(new ErrorRecord(new MxcException(x?.ErrorId ?? "MxcProxyFileError", $"{name} {version} was installed, but its proxy could not be made: {e.Message}", x?.Field, x?.Policy, e),
+            WriteError(new ErrorRecord(new MxcException(x?.ErrorId ?? "MxcProxyFileError", $"{name} {version} was installed, but its proxy could not be made: {Names.Clause(e.Message)}. Once that is settled, the first contained import makes the proxy.", x?.Field, x?.Policy, e),
                 x?.ErrorId ?? "MxcProxyFileError", ErrorCategory.NotSpecified, (object?)x?.Policy ?? name));
+            _failed.Add($"{name} {version} ({x?.ErrorId ?? "MxcProxyFileError"})");
         }
+    }
+
+    protected override void EndProcessing()
+    {
+        if (_failed.Count > 0 && _proxies > 1) WriteWarning($"{_failed.Count} of {_proxies} installed modules have no proxy yet: {string.Join(", ", _failed)}. The errors above say why.");
     }
 }

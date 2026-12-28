@@ -55,10 +55,16 @@ public sealed class ModuleInitializer : IModuleAssemblyInitializer, IModuleAssem
     private static IntPtr ResolveMxc(Assembly assembly, string name)
     {
         if (name != "mxc_ffi") return IntPtr.Zero;
+        var path = MxcLibrary();
+        return File.Exists(path) ? NativeLibrary.Load(path) : IntPtr.Zero;
+    }
+
+    /// <summary>Where MXC's native library for this system must be.</summary>
+    internal static string MxcLibrary()
+    {
         var (os, file) = OperatingSystem.IsWindows() ? ("win", "mxc_ffi.dll")
             : OperatingSystem.IsMacOS() ? ("osx", "libmxc_ffi.dylib") : ("linux", "libmxc_ffi.so");
         var arch = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
-        var path = Path.Combine(Path.GetDirectoryName(typeof(ModuleInitializer).Assembly.Location)!, "runtimes", $"{os}-{arch}", "native", file);
-        return File.Exists(path) ? NativeLibrary.Load(path) : IntPtr.Zero;
+        return Path.Combine(Path.GetDirectoryName(typeof(ModuleInitializer).Assembly.Location)!, "runtimes", $"{os}-{arch}", "native", file);
     }
 }

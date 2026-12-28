@@ -24,14 +24,17 @@ public sealed class MxcConnectionInfo : RunspaceConnectionInfo
 
     public MxcPolicy Policy => _server.Request.Policy;
 
-    public override string ComputerName { get => $"MXC {Policy}"; set => throw new NotSupportedException(); }
-    public override PSCredential? Credential { get => null; set => throw new NotSupportedException(); }
+    public override string ComputerName { get => $"MXC {Policy}"; set => throw Fixed(nameof(ComputerName)); }
+    public override PSCredential? Credential { get => null; set => throw Fixed(nameof(Credential)); }
     public override AuthenticationMechanism AuthenticationMechanism
     {
         get => AuthenticationMechanism.Default;
-        set { if (value != AuthenticationMechanism.Default) throw new NotSupportedException(); }
+        set { if (value != AuthenticationMechanism.Default) throw Fixed(nameof(AuthenticationMechanism)); }
     }
-    public override string CertificateThumbprint { get => ""; set => throw new NotSupportedException(); }
+    public override string CertificateThumbprint { get => ""; set => throw Fixed(nameof(CertificateThumbprint)); }
+
+    private NotSupportedException Fixed(string property) => new(
+        $"{property} of the connection to the container of MXC policy '{Policy}' cannot be set: the connection is a pipe on this computer, without a login. Leave it out, or make another MxcConnectionInfo for another policy.");
 
     // The engine clones the info it is given; every copy means the same container.
     public override RunspaceConnectionInfo Clone() => new MxcConnectionInfo(_server) { Culture = Culture, UICulture = UICulture };

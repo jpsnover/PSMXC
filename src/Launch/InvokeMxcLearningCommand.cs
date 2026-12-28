@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Management.Automation;
+using System.Runtime.InteropServices;
 
 namespace Microsoft.PowerShell.Mxc;
 
@@ -38,25 +39,32 @@ public sealed class InvokeMxcLearningCommand : MxcRemotingCmdlet
     protected override void EndProcessing()
     {
         if (MyInvocation.BoundParameters.ContainsKey(nameof(MxcDenialVariable)))
-            Fail("MxcDenialVariableNotUsed", "Invoke-MxcLearning outputs the denials; -MxcDenialVariable does not apply.",
+            Fail("MxcDenialVariableNotUsed",
+                $"Invoke-MxcLearning was not run: it outputs the denials, so -MxcDenialVariable '{MxcDenialVariable}' does not apply. " +
+                "Remove it, and assign the output of Invoke-MxcLearning to the variable instead.",
                 ErrorCategory.InvalidArgument, MxcDenialVariable);
         if (Permissive && !Force)
             Fail("MxcPermissiveRequiresForce",
-                "-Permissive turns containment off: the script runs with everything it asks for. Add -Force only for code you trust.",
+                "Invoke-MxcLearning -Permissive was not run: it turns containment off, so the script gets everything it asks for. " +
+                "Add -Force only for code you trust, or remove -Permissive to learn with containment on.",
                 ErrorCategory.InvalidOperation, null);
         if (!OperatingSystem.IsWindows())
-            Fail("MxcLearningUnavailable", "Learning mode is unavailable: MXC records denials only for Windows process containers.",
+            Fail("MxcLearningUnavailable",
+                $"Invoke-MxcLearning was not run: learning mode is unavailable on {RuntimeInformation.OSDescription}, because MXC records " +
+                "denials only for Windows process containers. Run it on Windows with a policy whose containment is 'process'.",
                 ErrorCategory.NotImplemented, null);
 
         var plan = Prepare(MxcPolicy);
         if (!MxcDenialCapture.IsAvailable(plan.Policy))
             Fail(new MxcException("MxcLearningUnavailable",
-                $"Learning mode is unavailable for containment '{plan.Policy.Containment}': MXC records denials only for Windows process containers.",
+                $"Invoke-MxcLearning was not run: learning mode is unavailable for containment '{plan.Policy.Containment}' of policy " +
+                $"'{plan.Policy}', because MXC records denials only for Windows process containers. Use a policy whose containment is " +
+                "'process' or 'processcontainer'.",
                 "containment", plan.Policy), plan.Policy);
         if (Permissive) WriteWarning("Permissive learning: containment is OFF for this script.");
 
         MxcDenialCapture? capture = null;
-        try { capture = MxcDenialCapture.Create(plan.Policy); }
+        try { capture = MxcDenialCapture.Create(plan.Policy, WriteWarning); }
         catch (MxcException e) { Fail(e, plan.Policy); }
 
         _contained = OpenContained("Learning", plan, capture, Permissive);
@@ -102,7 +110,9 @@ public sealed class InvokeMxcLearningCommand : MxcRemotingCmdlet
         }
     }
 
-    private void WarnEndedWithError(Exception e) => WriteWarning(MxcTerminalText.Output($"Learning run ended with an error: {e.Message}"));
+    private void WarnEndedWithError(Exception e) => WriteWarning(MxcTerminalText.Output(
+        $"Learning run ended with an error: {e.Message} The denials recorded up to there are returned, but not what the script would " +
+        "have done after it. Fix the error, or allow what was denied, and run Invoke-MxcLearning once more."));
 
     protected override void StopProcessing()
     {

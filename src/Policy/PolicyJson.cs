@@ -394,14 +394,18 @@ internal static class PolicyJson
             "network.defaultPolicy" => "is retired; use network.egress.default",
             _ => "is not a known field",
         };
-        return PolicyValidator.Invalid(field, hint);
+        return PolicyValidator.Invalid(field, hint, next: $"Remove \"{field}\" from the policy file, or correct its spelling.");
     }
 
     public static JsonDocument ParseStrict(string json, string what)
     {
         JsonDocument document;
         try { document = JsonDocument.Parse(json); }
-        catch (JsonException e) { throw PolicyValidator.Invalid(what, "is not valid JSON: " + e.Message); }
+        catch (JsonException e)
+        {
+            var file = what == "powershell" ? "the .ps.json file" : "the policy file";
+            throw PolicyValidator.Invalid(what, "is not valid JSON: " + e.Message, next: $"Correct the JSON in {file} at the line and position given.", inner: e);
+        }
         try { RejectDuplicates(document.RootElement, what); }
         catch { document.Dispose(); throw; }
         return document;
@@ -425,25 +429,29 @@ internal static class PolicyJson
         }
     }
 
+    // The kind of what was found, never its text: it may be anything that was put in the file.
+    private static MxcException Wrong(JsonElement e, string field, string wanted) =>
+        PolicyValidator.Invalid(field, $"must be {wanted}, not {e.ValueKind.ToString().ToLowerInvariant()}");
+
     private static IEnumerable<JsonProperty> Members(JsonElement e, string field) =>
-        e.ValueKind == JsonValueKind.Object ? e.EnumerateObject() : throw PolicyValidator.Invalid(field, "must be an object");
+        e.ValueKind == JsonValueKind.Object ? e.EnumerateObject() : throw Wrong(e, field, "an object");
 
     private static IEnumerable<JsonElement> Items(JsonElement e, string field) =>
-        e.ValueKind == JsonValueKind.Array ? e.EnumerateArray() : throw PolicyValidator.Invalid(field, "must be an array");
+        e.ValueKind == JsonValueKind.Array ? e.EnumerateArray() : throw Wrong(e, field, "an array");
 
     private static string Text(JsonElement e, string field) =>
-        e.ValueKind == JsonValueKind.String ? e.GetString()! : throw PolicyValidator.Invalid(field, "must be a string");
+        e.ValueKind == JsonValueKind.String ? e.GetString()! : throw Wrong(e, field, "a string");
 
     private static List<string> TextList(JsonElement e, string field) => Items(e, field).Select(x => Text(x, field)).ToList();
 
     private static int Number(JsonElement e, string field) =>
-        e.ValueKind == JsonValueKind.Number && e.TryGetInt32(out var n) ? n : throw PolicyValidator.Invalid(field, "must be a whole number");
+        e.ValueKind == JsonValueKind.Number && e.TryGetInt32(out var n) ? n : throw Wrong(e, field, "a whole number");
 
     private static bool Flag(JsonElement e, string field) => e.ValueKind switch
     {
         JsonValueKind.True => true,
         JsonValueKind.False => false,
-        _ => throw PolicyValidator.Invalid(field, "must be true or false"),
+        _ => throw Wrong(e, field, "true or false"),
     };
 
     private static bool Allow(JsonElement e, string field) => Text(e, field) switch

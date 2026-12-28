@@ -10,16 +10,10 @@ BeforeAll {
     $bind = [Microsoft.PowerShell.Mxc.MxcProxyBinding]::new($s, 'Widgets', $WidgetsPath)
     $load = 'param($module, $mxc, $bind, $path) Import-Module $mxc; $m = Import-Module $module -PassThru; [Microsoft.PowerShell.Mxc.MxcProxyModules]::Bind($m, $bind); '
     $given = $proxy.Path, $env:MXC_TEST_MODULE, $bind
-    function Get-Length([string] $Path) { (Test-Path $Path) ? (Get-Item $Path).Length : 0 }
     function Wait-Growth([string] $Path) {
         $from = Get-Length $Path; $w = [Diagnostics.Stopwatch]::StartNew()
         while ((Get-Length $Path) -lt $from + 3 -and $w.Elapsed.TotalSeconds -lt 20) { Start-Sleep -Milliseconds 20 }
         Get-Length $Path | Should -BeGreaterThan ($from + 2) -Because 'the command must be running'
-    }
-    function Assert-Still([string] $Path) {
-        Start-Sleep -Milliseconds 500; $length = Get-Length $Path
-        $length | Should -BeGreaterThan 0 -Because 'the command must have run'
-        Start-Sleep -Milliseconds 700; Get-Length $Path | Should -Be $length -Because 'the command must have stopped'
     }
 }
 AfterAll { Pop-Location; Remove-Module Widgets -Force -ErrorAction Ignore; $s.Dispose() }

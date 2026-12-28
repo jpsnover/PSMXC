@@ -49,7 +49,7 @@ internal static partial class WslcCommand
                 .Any(m => ((string?)m?["Source"])?.Split('\\', '/')[^1].Equals(folder, StringComparison.OrdinalIgnoreCase) == true))
                 .Select(static c => (string?)c["Id"]).FirstOrDefault(static id => id is not null && ContainerId().IsMatch(id));
         }
-        catch (Exception e) when (e is JsonException or InvalidOperationException) { return null; }
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { return null; }     // not found; MXC then ends it
     }
 
     /// <returns>What it wrote, or null when it failed or took too long.</returns>
@@ -69,7 +69,7 @@ internal static partial class WslcCommand
             if (!process.WaitForExit(Limit)) { process.Kill(); return null; }
             return process.ExitCode == 0 && output.Wait(Limit) ? output.Result : null;
         }
-        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or AggregateException) { return null; }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or AggregateException) { return null; }    // MXC then ends it
     }
 
     [GeneratedRegex("mxc-wslc-daemon-[0-9a-f]+")]

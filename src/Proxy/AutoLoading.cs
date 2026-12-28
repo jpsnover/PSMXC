@@ -44,8 +44,12 @@ internal sealed class AutoLoading
 
     private void OnLookup(object? sender, CommandLookupEventArgs e)
     {
-        // The engine would ignore its exception; here it must not skip our part.
-        try { _previous?.Invoke(sender, e); } catch (Exception) { }
+        try { _previous?.Invoke(sender, e); }
+        catch (Exception)
+        {
+            // Someone else's handler. The engine discards whatever a handler throws, so nothing is hidden that would be shown
+            // without this module. Rethrown, it would skip the rest, and the engine would load the module uncontained.
+        }
         if (_removed || _busy || e.StopSearch || e.CommandScriptBlock is not null || string.IsNullOrEmpty(e.CommandName)) return;
         _busy = true;
         try
@@ -97,7 +101,7 @@ internal sealed class AutoLoading
         var session = _engine.SessionState;
         ImportDecision decision;
         try { decision = new(session, MachineContainment.Load(MachineContainment.ConfigPath), session.PSVariable.GetValue("PSModuleMxcPolicy")); }
-        // Settings that can't be used refuse every module, but a program is not one.
+        // Settings that can't be used refuse every module, but a program is not one. The next command of a module reports them.
         catch (MxcException) when (!qualified && Exists(name, CommandTypes.Application | CommandTypes.ExternalScript)) { return; }
         if (qualified)
         {
@@ -117,7 +121,7 @@ internal sealed class AutoLoading
         {
             if (found.BaseObject is not CommandInfo c || !c.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) continue;
             var file = c.Module?.Path is { Length: > 0 } path && File.Exists(path) ? path : ModuleLookup.Find(c.ModuleName, session, Environment.GetEnvironmentVariable("PSModulePath")).FirstOrDefault();
-            if (file is null) throw new MxcException("MxcContainmentUndecided", $"the module {Names.Show(c.ModuleName)} that has it can't be found, and a rule may require containment for it.", "Name");
+            if (file is null) throw new MxcException("MxcContainmentUndecided", $"the module {Names.Show(c.ModuleName)} that has it can't be found, and a rule may require containment for it. Import that module by its full path first.", "Name");
             if (!files.Contains(file, ModuleSource.PathComparer)) files.Add(file);
         }
         var contained = files.Select(f => decision.ForFile(f).Contained).ToList();
@@ -130,7 +134,7 @@ internal sealed class AutoLoading
         _engine.SessionState.InvokeCommand.InvokeScript(_engine.SessionState, contained ? s_importContained : s_import, contained ? new object[] { s_importMxcModule, file } : new object[] { WildcardPattern.Escape(file) });
         // Otherwise the engine would go on and load the module itself.
         if (!Exists(command, InSession))
-            throw new MxcException("MxcCommandNotProxied", $"{Path.GetFileNameWithoutExtension(file)} was imported, but it does not provide this command in its container.", "Name");
+            throw new MxcException("MxcCommandNotProxied", $"{Path.GetFileNameWithoutExtension(file)} was imported from {file}, but it does not provide this command{(contained ? " in its container" : "")}. Get-Command -Module {Path.GetFileNameWithoutExtension(file)} lists what it provides.", "Name");
     }
 
     /// <summary>A command that does nothing but report why the real one is not available.</summary>
@@ -139,7 +143,9 @@ internal sealed class AutoLoading
         var inner = (why as IContainsErrorRecord)?.ErrorRecord;
         var cause = inner?.Exception ?? why;
         var id = cause is MxcException m ? m.ErrorId : inner?.FullyQualifiedErrorId.Split(',')[0] ?? "MxcAutoLoadFailed";
-        var error = new ErrorRecord(new MxcException(id, $"{Names.Show(name)} was not run, because its module was not loaded: {cause.Message}", (cause as MxcException)?.Field, (cause as MxcException)?.Policy, cause),
+        // Our own errors say what to do; the message of another one may not.
+        var next = cause is MxcException ? "" : " Import the module by its name with Import-Module to see the whole error.";
+        var error = new ErrorRecord(new MxcException(id, $"{Names.Show(name)} was not run, because its module was not loaded: {cause.Message}{next}", (cause as MxcException)?.Field, (cause as MxcException)?.Policy, cause),
             id, ErrorCategory.SecurityError, (object?)(cause as MxcException)?.Policy ?? name);
         var template = (ScriptBlockAst)s_refusal.Ast;
         var at = template.Extent;

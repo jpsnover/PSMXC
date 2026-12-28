@@ -27,7 +27,7 @@ internal static class WslcPaths
         var spelled = folder;
         // The request has the spelling that the mounts are made with, and only that one is right.
         try { spelled = Folder(MxcServices.Get<IMxcPolicyService>().ToMxcJson(policy, new MxcProcessSpec(":", folder, new Dictionary<string, string>()))) ?? folder; }
-        catch (MxcException) { }
+        catch (MxcException) { /* The policy does not grant it or is not valid, and then the launch or the container says so. */ }
         if (folder != path)
         {
             var name = Path.GetFileName(path);
@@ -37,7 +37,7 @@ internal static class WslcPaths
                 var found = Directory.EnumerateFileSystemEntries(spelled, name, any).Select(Path.GetFileName).ToList();
                 if (!found.Contains(name) && found is [{ } only]) name = only;
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* The name stays as it was given. If it is wrong, the container does not find it and says so. */ }
             spelled = Path.Combine(spelled, name);
         }
         return Mount(spelled);

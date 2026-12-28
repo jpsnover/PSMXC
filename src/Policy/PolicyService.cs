@@ -66,23 +66,29 @@ internal sealed class MxcPolicyService : IMxcPolicyService
                 if (PolicyStore.IsName(text)) return ByName(text, warn);
                 return FromFile(FilePath(text, sessionState), warn);
             default:
-                throw new MxcException("MxcPolicyNotFound", $"A policy is an MxcPolicy object, a registered name or a path to MXC JSON, not '{value}'.");
+                throw new MxcException("MxcPolicyNotFound",
+                    $"No MXC policy was found: a policy is an MxcPolicy object, a registered name or a path to MXC JSON, not {(value is null ? "null" : value is string ? "a blank string" : $"a {value.GetType().Name}")}. " +
+                    "Pass what New-MxcPolicy or Get-MxcPolicy returns, or a name that Get-MxcPolicy lists.");
         }
     }
 
     public MxcPolicy ResolveMachine(string nameOrPath)
     {
         if (string.IsNullOrWhiteSpace(nameOrPath))
-            throw new MxcException("MxcPolicyNotFound", "No machine policy name or path was given.");
+            throw new MxcException("MxcPolicyNotFound",
+                "The machine policy was not loaded: no name or path was given. Set it to the name of a policy registered with Register-MxcPolicy -Scope AllUsers, or to the full path of its .mxc.json file.");
         if (PolicyStore.IsName(nameOrPath))
         {
             var file = PolicyStore.Find(nameOrPath, MxcPolicyScope.AllUsers)
-                ?? throw new MxcException("MxcPolicyNotFound", $"The machine policy store has no policy named '{nameOrPath}'.");
+                ?? throw new MxcException("MxcPolicyNotFound",
+                    $"The machine policy was not loaded: the machine policy store '{PolicyStore.Root(MxcPolicyScope.AllUsers)}' has no policy named '{nameOrPath}'. " +
+                    "Register it from an elevated shell with Register-MxcPolicy -Scope AllUsers, or correct the name; Get-MxcPolicy -Scope AllUsers lists them.");
             return Machine(Named(file), file);
         }
         var problem = PathRules.Problem(nameOrPath, out var full);
         if (problem is not null)
-            throw new MxcException("MxcMachinePolicyPath", $"The machine policy path '{nameOrPath}' {problem}.");
+            throw new MxcException("MxcMachinePolicyPath",
+                $"The machine policy was not loaded: the machine policy path '{nameOrPath}' {problem}. Give the full local path of its .mxc.json file.");
         return Machine(PolicyFile.Load(full), full);
     }
 
@@ -119,7 +125,7 @@ internal sealed class MxcPolicyService : IMxcPolicyService
             return Named(machine);
         }
         return Named(user ?? throw new MxcException("MxcPolicyNotFound",
-            $"There is no registered policy named '{name}'. To use a file, give its path."));
+            $"There is no registered policy named '{name}'. To use a file, give its path. Get-MxcPolicy lists the registered ones."));
     }
 
     /// <summary>A registered policy is known by its name in the store, whatever its sidecar says.</summary>
@@ -135,17 +141,20 @@ internal sealed class MxcPolicyService : IMxcPolicyService
         if (sessionState is null)
         {
             return Path.IsPathFullyQualified(text) ? text
-                : throw new MxcException("MxcPolicyNotFound", $"'{text}' is not a registered name or a fully qualified path.");
+                : throw new MxcException("MxcPolicyNotFound",
+                    $"The MXC policy was not loaded: '{text}' is not a registered name or a fully qualified path. Give a name that Get-MxcPolicy lists, or the full path of a .mxc.json file.");
         }
         try
         {
             var path = sessionState.Path.GetUnresolvedProviderPathFromPSPath(text, out var provider, out _);
             return provider.Name == "FileSystem" ? path
-                : throw new MxcException("MxcPolicyNotFound", $"'{text}' is not a file system path.");
+                : throw new MxcException("MxcPolicyNotFound",
+                    $"The MXC policy was not loaded: '{text}' is not a file system path. Give the path of a .mxc.json file on a drive.");
         }
         catch (Exception e) when (e is System.Management.Automation.DriveNotFoundException or ProviderNotFoundException)
         {
-            throw new MxcException("MxcPolicyNotFound", $"'{text}': {e.Message}", inner: e);
+            throw new MxcException("MxcPolicyNotFound",
+                $"The MXC policy was not loaded from '{text}': {e.Message} Give the path of a .mxc.json file on a drive that exists, or a registered name.", inner: e);
         }
     }
 
@@ -156,17 +165,22 @@ internal sealed class MxcPolicyService : IMxcPolicyService
         var platform = Backends.Current;
         var backend = Backends.Resolve(policy.Containment, platform);
         if (Backends.PlatformOf(backend) != platform)
-            throw PolicyValidator.Invalid("containment", $"'{policy.Containment}' is not available on {platform}", policy);
+            throw PolicyValidator.Invalid("containment", $"'{policy.Containment}' is not available on {platform}", policy,
+                next: $"Use containment 'process', which picks this system's backend, or run the policy on {Backends.PlatformOf(backend)}.");
         // The executor refuses sections that belong to another backend; say which field before it does.
         if (backend != Backends.ProcessContainer && (policy.Capabilities.Count > 0 || policy.ExtensionJson.ContainsKey("processContainer")))
             throw PolicyValidator.Invalid(policy.Capabilities.Count > 0 ? "processContainer.capabilities" : "processContainer",
-                $"applies only to the Windows process container, not {backend}", policy);
+                $"applies only to the Windows process container, not {backend}", policy,
+                next: "Remove it (the Capabilities property, or the processContainer section of the file), or use containment 'processcontainer' on Windows.");
+        // What the backend itself cannot take.
+        MxcException NotTaken(string field, string reason) => PolicyValidator.Invalid(field, reason, policy,
+            next: $"Change {field} to what {backend} supports, or choose another backend with New-MxcPolicy -Containment; Get-MxcBackend shows what each enforces.");
         if (backend == Backends.IsolationSession && Enforcement.SessionRefusals(policy).FirstOrDefault() is { Field: { } field } refused)
-            throw PolicyValidator.Invalid(field, refused.Reason, policy);
+            throw NotTaken(field, refused.Reason);
         if (backend == Backends.Wslc && WslcRules.Refusals(policy, local: true).FirstOrDefault() is { Field: { } wslField } wsl)
-            throw PolicyValidator.Invalid(wslField, wsl.Reason, policy);
+            throw NotTaken(wslField, wsl.Reason);
         if (backend == Backends.MicroVm && MicroVmRules.Refusals(policy, local: true).FirstOrDefault() is { Field: { } vmField } vm)
-            throw PolicyValidator.Invalid(vmField, vm.Reason, policy);
+            throw NotTaken(vmField, vm.Reason);
         if (process is not null) ValidateProcess(policy, process, backend);
         LaunchRules.RefuseWritableLinks(policy);
         // What is changed here depends on this machine's files, so it is not part of the policy or its hash.
@@ -219,20 +233,24 @@ internal sealed class MxcPolicyService : IMxcPolicyService
             var problem = backend is Backends.Wslc or Backends.MicroVm
                 ? WslcRules.WorkingDirectoryProblem(policy, process.WorkingDirectory, backend == Backends.Wslc ? "a WSL container" : "a microVM")
                 : PathRules.Problem(process.WorkingDirectory, out _, allowRoot: true);
-            if (problem is not null) throw PolicyValidator.Invalid("process.cwd", $"'{process.WorkingDirectory}' {problem}", policy);
+            if (problem is not null) throw PolicyValidator.Invalid("process.cwd", $"'{process.WorkingDirectory}' {problem}", policy,
+                next: "Name a folder the policy grants with -WorkingDirectory, or grant this one with Add-MxcFileRule.");
         }
-        if (process.TimeoutMilliseconds < 0) throw PolicyValidator.Invalid("process.timeout", "is negative", policy);
+        if (process.TimeoutMilliseconds < 0) throw PolicyValidator.Invalid("process.timeout", $"{process.TimeoutMilliseconds} ms is negative", policy,
+            next: "Give a timeout of zero or more.");
         foreach (var (name, value) in process.Environment)
         {
             if (name.Length == 0 || name.Contains('=') || name.Contains('\0') || value is null || value.Contains('\0'))
-                throw PolicyValidator.Invalid("process.env", $"'{name}' is not a usable variable", policy);
+                throw PolicyValidator.Invalid("process.env", $"'{name}' is not a usable variable", policy,
+                    next: "Remove that variable from the environment, or deny it with Set-MxcEnvironmentRule -Deny.");
         }
         if (Backends.PlatformOf(backend) == MxcPlatform.Windows && backend is not (Backends.Wslc or Backends.MicroVm))
         {
             var missing = new[] { "SYSTEMROOT", "LOCALAPPDATA" }
                 .Where(n => !process.Environment.Keys.Contains(n, StringComparer.OrdinalIgnoreCase)).ToList();
             if (missing.Count > 0)
-                throw PolicyValidator.Invalid("process.env", $"a Windows process container needs {string.Join(" and ", missing)}", policy);
+                throw PolicyValidator.Invalid("process.env", $"a Windows process container needs {string.Join(" and ", missing)}", policy,
+                    next: "Pass the environment through IMxcPolicyService.FilterEnvironment, which adds them.");
         }
     }
 
@@ -358,15 +376,16 @@ internal sealed class MxcPolicyService : IMxcPolicyService
 
     public IReadOnlyList<MxcDenial> ReadDenials(string json)
     {
-        static MxcException Bad(string reason) => new("MxcDenialsInvalid", $"The denial report {reason}.");
+        static MxcException Bad(string reason, Exception? inner = null) => new("MxcDenialsInvalid",
+            $"The denials could not be read: the denial report {reason.TrimEnd('.')}. Record it again with Invoke-MxcLearning or -MxcDenialVariable, and keep contained code from writing where it is kept.", inner: inner);
         JsonDocument document;
         try { document = JsonDocument.Parse(json); }
-        catch (Exception e) when (e is JsonException or ArgumentException) { throw Bad("is not valid JSON: " + e.Message); }
+        catch (Exception e) when (e is JsonException or ArgumentException) { throw Bad("is not valid JSON: " + e.Message, e); }
         using (document)
         {
             // A string may escape half a surrogate pair, which parses and only fails when it is read or compared.
             try { return Records(document); }
-            catch (InvalidOperationException) { throw Bad("has text that is not valid Unicode"); }
+            catch (InvalidOperationException e) { throw Bad("has text that is not valid Unicode", e); }
         }
 
         static List<MxcDenial> Records(JsonDocument document)

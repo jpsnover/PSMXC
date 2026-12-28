@@ -78,7 +78,7 @@ internal sealed class MxcProcessHandle : IMxcProcess
     {
         lock (_lock) if (_disposed || _exitCode is not null) return;
         try { ComThread.Run(_process.Kill); }
-        catch (Exception) when (HasExited) { }
+        catch (Exception) when (HasExited) { /* It ended by itself meanwhile, which is all that was wanted. */ }
     }
 
     /// <summary>
@@ -100,7 +100,9 @@ internal sealed class MxcProcessHandle : IMxcProcess
                 File.Delete(Path.ChangeExtension(written, ".verbose.json"));
             }
             else _captureError = new MxcException("MxcDenialCaptureFailed",
-                $"MXC did not write a denial report: {metadata?.CaptureDenialsError?.Message ?? "it gave no reason"}.", null, _request.Policy);
+                $"The denials of process {Id} under policy '{_request.Policy}' are not known: MXC wrote no report to '{wanted}': " +
+                $"{ContainerFault.Clause(metadata?.CaptureDenialsError?.Message ?? "it gave no reason")}. This does not mean that nothing was denied. Check that you can write to that folder, and run the command again.",
+                null, _request.Policy);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Sdk.MxcException)
         {
@@ -112,7 +114,7 @@ internal sealed class MxcProcessHandle : IMxcProcess
     public IReadOnlyList<MxcDenial> GetDenials()
     {
         if (_request.DenialsPath is null) return Array.Empty<MxcDenial>();
-        if (!HasExited) throw new InvalidOperationException("Denials are available after the contained process has exited.");
+        if (!HasExited) throw new InvalidOperationException($"The denials of contained process {Id} cannot be read while it runs, because MXC writes them when it exits. Wait for it with WaitForExitAsync or Wait-Process first.");
         if (_captureError is not null) throw _captureError;
         string report;
         try
@@ -142,17 +144,21 @@ internal sealed class MxcProcessHandle : IMxcProcess
         return text.ReadToEnd();
 
         MxcException TooLarge() => new("MxcDenialCaptureFailed",
-            $"The denial report is larger than {MaxReport >> 20} MB and was not read. The contained command was denied too often for a complete list.", null, policy);
+            $"The denials under policy '{policy}' were not read: the report is larger than {MaxReport >> 20} MB, because the contained command was denied so often. " +
+            "Run less of it at a time, or first grant what it is known to need.", null, policy);
     }
 
-    private MxcException Unreadable(Exception e) => new("MxcDenialCaptureFailed", $"The denial report could not be read: {e.Message}", null, _request.Policy, e);
+    private MxcException Unreadable(Exception e) => new("MxcDenialCaptureFailed",
+        $"The denials of process {Id} under policy '{_request.Policy}' are not known: the report '{_request.DenialsPath}' could not be read: {ContainerFault.Clause(e.Message)}. " +
+        "This does not mean that nothing was denied. Check that you can read and write that file, and run the command again.", null, _request.Policy, e);
 
     /// <summary>Ends the container and returns once it has gone.</summary>
     public void Dispose()
     {
         lock (_lock) if (_disposed) return;
         Kill();
-        try { WaitForExitAsync().Wait(TimeSpan.FromSeconds(10)); } catch (AggregateException) { }
+        try { WaitForExitAsync().Wait(TimeSpan.FromSeconds(10)); }
+        catch (AggregateException) { /* Whoever waits for the exit code gets this error; here only the end counts. */ }
         lock (_lock) { if (_disposed) return; _disposed = true; }
         _interrupts?.Dispose();
         ComThread.Run(_process.Dispose);

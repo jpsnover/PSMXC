@@ -50,7 +50,7 @@ internal static class ServerLaunch
     {
         if (policies.IsPathGranted(policy, folder, write: false)) return;
         throw new MxcException(errorId,
-            $"MXC policy '{policy}' does not grant read access to '{folder}' (filesystem.readonlyPaths), {what}. " +
+            $"The contained PowerShell was not started: MXC policy '{policy}' does not grant read access to '{folder}' (filesystem.readonlyPaths), {what}. " +
             "Create the policy with New-MxcPolicy -ForPowerShell, or add the folder with Add-MxcFileRule.", "filesystem.readonlyPaths", policy);
     }
 }

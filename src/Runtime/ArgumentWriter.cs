@@ -46,11 +46,13 @@ internal sealed class ArgumentWriter
         {
             case ScriptBlock:
                 throw new MxcException("MxcRawScriptBlock",
-                    $"A script block for parameter '{parameter}' must be sent as an MxcScriptBlock: as it is, it would lose its variables.", null, _policy);
+                    $"The script block for parameter '{parameter}' was not sent to the container: as it is, it would lose its variables. " +
+                    "Call the command that Import-MxcModule made, or pass an MxcScriptBlock with the text and the variables.", null, _policy);
             case MxcScriptBlock block:
                 if (_endpoint == PSLanguageMode.NoLanguage)
                     throw new MxcException("MxcScriptNotAllowed",
-                        $"Parameter '{parameter}' is a script block, and this session accepts commands only. Use -EndpointLanguageMode ConstrainedLanguage to allow script.",
+                        $"The command was not run: parameter '{parameter}' is a script block, and this session accepts commands only (powershell.endpointLanguageMode is {_endpoint}). " +
+                        "Use -EndpointLanguageMode ConstrainedLanguage to allow script.",
                         "powershell.endpointLanguageMode", _policy);
                 var variables = new JsonArray();
                 foreach (var (name, v) in block.Variables) variables.Add(new JsonObject { ["n"] = name, ["v"] = Put(Plain(v)) });

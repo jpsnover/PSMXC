@@ -71,8 +71,7 @@ Describe 'Fusion in a real container' {
         $path = Join-Path $Work first.txt
         (Watch-Widget -Path $path | Set-Widget | Select-Object -First 1).Name | Should -Be w1
         @($s.Sent) | Should -Be 'Watch-Widget|Set-Widget'
-        Start-Sleep -Milliseconds 500; $length = (Test-Path $path) ? (Get-Item $path).Length : 0
-        Start-Sleep -Milliseconds 700; ((Test-Path $path) ? (Get-Item $path).Length : 0) | Should -Be $length -Because 'the first command adds to the file every 20 ms until it is stopped'
+        Assert-Still $path -MayBeEmpty    # it may be stopped before its first mark
         (Get-Widget -Count 1).Name | Should -Be w1
     }
     It 'names the right stage for every error, and throws a terminating one from the proxy that owns it' {

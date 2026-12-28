@@ -26,20 +26,41 @@ internal sealed class MxcDenialCapture
     /// The file goes where the policy gives the container no write access, so contained code cannot forge records
     /// that would later be turned into grants.
     /// </summary>
-    public static MxcDenialCapture Create(Policy policy, List<MxcDenial>? target = null)
+    public static MxcDenialCapture Create(Policy policy, Action<string> warn, List<MxcDenial>? target = null)
     {
         var service = MxcLaunchCmdlet.PolicyService;
+        var refused = new List<string>();
+        Exception? cause = null;
+        var writable = false;
         foreach (var root in new[] { System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData), Path.GetTempPath() })
         {
             if (string.IsNullOrEmpty(root)) continue;
             var directory = Path.Combine(root, "PowerShell", "MxcDenials", Guid.NewGuid().ToString("n"));
-            if (service.IsPathGranted(policy, Path.Combine(directory, "denials.json"), write: true)) continue;
-            Directory.CreateDirectory(directory);
+            if (service.IsPathGranted(policy, Path.Combine(directory, "denials.json"), write: true))
+            {
+                writable = true;
+                refused.Add($"the policy lets the container write to '{directory}'");
+                continue;
+            }
+            try { Directory.CreateDirectory(directory); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                cause = e;
+                refused.Add($"'{directory}' could not be made ({e.Message})");
+                warn($"The denial report cannot go to '{directory}', so another folder is tried: {e.Message}");
+                continue;
+            }
             return new MxcDenialCapture(directory, target ?? new List<MxcDenial>());
         }
+        var places = string.Join("; ", refused);
+        if (!writable)
+            throw new MxcException("MxcDenialPathUnusable",
+                $"Nothing was started: no folder could be made for the denial report of policy '{policy}': {places}. " +
+                "Make room in, or allow yourself to write, your local application data or temporary folder.", null, policy, cause);
         throw new MxcException("MxcDenialPathWritable",
-            "Denials cannot be recorded safely: the policy lets the container write to every place they could be stored.",
-            "filesystem.readwritePaths", policy);
+            $"Nothing was started: denials cannot be recorded safely for policy '{policy}': {places}. " +
+            "Take away the write grant over one of those folders (filesystem.readwritePaths).",
+            "filesystem.readwritePaths", policy, cause);
     }
 
     /// <summary>Why the denials could not be read. An empty list means "none" only while this is null.</summary>
@@ -59,7 +80,10 @@ internal sealed class MxcDenialCapture
         finally
         {
             try { Directory.Delete(_directory, recursive: true); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // The denials are read, or their failure is kept, by now. What is left behind is only an unused report.
+            }
         }
     }
 }
@@ -78,7 +102,9 @@ public abstract class MxcDenialVariableCmdlet : MxcLaunchCmdlet
         if (MxcDenialVariable is null) return null;
         if (!MxcDenialCapture.IsAvailable(policy))
             Fail(new MxcException("MxcDenialCaptureUnavailable",
-                "-MxcDenialVariable is unavailable: MXC records denials only for Windows process containers.", "containment", policy), policy);
+                $"Nothing was started: -MxcDenialVariable cannot be used with containment '{policy.Containment}' of policy '{policy}', " +
+                "because MXC records denials only for Windows process containers. Remove -MxcDenialVariable, or on Windows use a " +
+                "policy whose containment is 'process'.", "containment", policy), policy);
 
         var append = MxcDenialVariable.StartsWith('+');
         var name = append ? MxcDenialVariable[1..] : MxcDenialVariable;
@@ -91,7 +117,7 @@ public abstract class MxcDenialVariableCmdlet : MxcLaunchCmdlet
         }
 
         MxcDenialCapture? capture = null;
-        try { capture = MxcDenialCapture.Create(policy, existing); }
+        try { capture = MxcDenialCapture.Create(policy, WriteWarning, existing); }
         catch (MxcException e) { Fail(e, policy); }
         SessionState.PSVariable.Set(name, capture!.Denials);
         return capture;

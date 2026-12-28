@@ -29,7 +29,7 @@ internal static class SafeXml
         }
         catch (XmlException e)
         {
-            throw new MxcException("MxcUnsafeXml", $"{path} was refused: {e.Message}", inner: e);
+            throw new MxcException("MxcUnsafeXml", $"{path} was refused: {Names.Clause(e.Message)}. The XML files of a contained module may have no DTD and at most {MaxDepth} levels. Correct the file, or remove it from the module.", inner: e);
         }
     }
 
@@ -77,7 +77,10 @@ internal static class TypeScope
         foreach (var a in AppDomain.CurrentDomain.GetAssemblies())
         {
             try { if (a.GetType(name, throwOnError: false, ignoreCase: true) is not null) return true; }
-            catch (Exception e) when (e is ArgumentException or IOException or BadImageFormatException) { }
+            catch (Exception e) when (e is ArgumentException or IOException or BadImageFormatException)
+            {
+                // Not a type name, or this assembly needs a file that is missing or broken. Then it doesn't have the type.
+            }
         }
         return false;
     }
@@ -153,8 +156,9 @@ internal sealed class FormatSplitter
         XElement sets = new("SelectionSets"), controls = new("Controls"), views = new("ViewDefinitions");
         foreach (var file in files)
         {
-            var clean = SafeXml.Filter(SafeXml.Load(file), s_allowed, _data.Dropped, Path.GetFileName(file));
-            if (clean?.Name.LocalName != "Configuration") throw new MxcException("MxcUnsafeXml", $"{file} is not a format file.");
+            var source = SafeXml.Load(file);
+            var clean = SafeXml.Filter(source, s_allowed, _data.Dropped, Path.GetFileName(file));
+            if (clean?.Name.LocalName != "Configuration") throw new MxcException("MxcUnsafeXml", $"{file} was refused: a format file starts with the element Configuration, not {Names.Show(source.Name.LocalName)}. Correct the file, or take it out of FormatsToProcess in the module's manifest.");
             sets.Add(clean.Elements("SelectionSets").Elements("SelectionSet"));
             controls.Add(clean.Elements("Controls").Elements("Control"));
             views.Add(clean.Elements("ViewDefinitions").Elements("View"));
@@ -293,7 +297,7 @@ internal static class TypeSplitter
         {
             var root = SafeXml.Load(file);
             var label = Path.GetFileName(file);
-            if (root.Name.LocalName != "Types") throw new MxcException("MxcUnsafeXml", $"{file} is not a types file.");
+            if (root.Name.LocalName != "Types") throw new MxcException("MxcUnsafeXml", $"{file} was refused: a types file starts with the element Types, not {Names.Show(root.Name.LocalName)}. Correct the file, or take it out of TypesToProcess in the module's manifest.");
             foreach (var type in Children(root, "Type"))
             {
                 var name = Text(type, "Name");

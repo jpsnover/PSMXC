@@ -37,7 +37,8 @@ public sealed class NewMxcPolicyCommand : MxcPolicyCmdlet
         var microVm = containment == Backends.MicroVm;
         // Contained modules run in a PowerShell session, and a microVM takes no input to drive one.
         if (microVm && ForModule is { Length: > 0 })
-            Fail("MxcInvalidPolicy", "-ForModule needs a contained session, which a microVM cannot hold", "containment", policy);
+            Fail("MxcInvalidPolicy", "-ForModule needs a contained session, which a microVM cannot hold",
+                "Leave out -ForModule, or choose another -Containment.", "containment", policy);
 
         // A WSL container is a Linux one with no way to this machine's windows, and MXC takes no ui section for it. So
         // the policy asks for no restriction, and none is claimed; one asked for later is an enforcement gap.
@@ -72,7 +73,8 @@ public sealed class NewMxcPolicyCommand : MxcPolicyCmdlet
         {
             var pwsh = Guard(() => MxcServices.Get<IMxcLauncher>().ResolveContainedPwsh(), policy);
             var real = PathRules.Problem(pwsh, out var full) is null ? PathRules.Physical(full) : null;
-            if (real is null) Fail("MxcPwshNotFound", $"'{pwsh}' is not a usable pwsh path.", target: policy);
+            if (real is null) Fail("MxcPwshNotFound", $"'{pwsh}' is not a usable pwsh path",
+                "Set MXC_PWSH_PATH to the full path of the pwsh that containers are to start.", target: policy);
             var home = System.IO.Path.GetDirectoryName(real)!;
             AddDistinct(policy.ReadOnlyPaths, CheckedPath(home, home, "filesystem.readonlyPaths", policy));
         }
@@ -107,11 +109,11 @@ public sealed class SetMxcMicroVmConfigCommand : MxcPolicyCmdlet
     protected override void ProcessRecord()
     {
         if (!Policy.Containment.Equals(Backends.MicroVm, StringComparison.OrdinalIgnoreCase))
-            Fail("MxcInvalidPolicy", $"applies only to a microvm policy, and this one is for '{Policy.Containment}'", "microvm", Policy);
-        if (Image is null && MemoryMB is null) Fail("MxcNoRule", "Give -Image or -MemoryMB.", target: Policy);
+            Fail("MxcInvalidPolicy", $"applies only to a microvm policy, and this one is for '{Policy.Containment}'",
+                "Pass a policy made with New-MxcPolicy -Containment MicroVm.", "microvm", Policy);
+        if (Image is null && MemoryMB is null) Fail("MxcNoRule", "no setting was given", "Give -Image or -MemoryMB.", target: Policy);
         var policy = Policy.Clone();
-        var section = policy.ExtensionJson.TryGetValue("microvm", out var json)
-            ? (JsonObject)JsonNode.Parse(json)! : new JsonObject();
+        var section = Section(policy, "microvm");
         if (Image is not null) section["image"] = Image;
         if (MemoryMB is { } memory) section["provision"] = new JsonObject { ["memoryMib"] = memory };
         policy.ExtensionJson["microvm"] = section.ToJsonString();
@@ -160,14 +162,13 @@ public sealed class SetMxcWslcConfigCommand : MxcPolicyCmdlet
         var given = MyInvocation.BoundParameters;
         if (!given.Keys.Any(k => k is nameof(Image) or nameof(CpuCount) or nameof(MemoryMB) or nameof(PortMapping)
                 or nameof(Gpu) or nameof(ImageTarPath) or nameof(StoragePath)))
-            Fail("MxcNoRule", "Give -Image, -CpuCount, -MemoryMB, -PortMapping, -Gpu, -ImageTarPath or -StoragePath.", target: Policy);
+            Fail("MxcNoRule", "no setting was given", "Give -Image, -CpuCount, -MemoryMB, -PortMapping, -Gpu, -ImageTarPath or -StoragePath.", target: Policy);
         if (!Policy.Containment.Equals(Backends.Wslc, StringComparison.OrdinalIgnoreCase))
-            Fail("MxcInvalidPolicy", $"applies only to a wslc policy, and this one is for '{Policy.Containment}'", "wslc", Policy);
+            Fail("MxcInvalidPolicy", $"applies only to a wslc policy, and this one is for '{Policy.Containment}'",
+                "Pass a policy made with New-MxcPolicy -Containment Wslc.", "wslc", Policy);
 
         var policy = Policy.Clone();
-        var section = policy.ExtensionJson.TryGetValue("wslc", out var json)
-            ? Guard(() => JsonNode.Parse(json) as JsonObject, Policy) : null;
-        section ??= new JsonObject();
+        var section = Section(policy, "wslc");
 
         if (Image is not null) section["image"] = Image;
         if (given.ContainsKey(nameof(CpuCount))) section["cpuCount"] = CpuCount;
@@ -194,7 +195,8 @@ public sealed class SetMxcWslcConfigCommand : MxcPolicyCmdlet
         foreach (DictionaryEntry entry in PortMapping ?? new Hashtable())
         {
             var windows = Port(entry.Key, policy);
-            if (!taken.Add(windows)) Fail("MxcInvalidPolicy", $"port {windows} of this machine is given twice", "wslc.portMappings", policy);
+            if (!taken.Add(windows)) Fail("MxcInvalidPolicy", $"port {windows} of this machine is given twice",
+                "Give each port of this machine once in -PortMapping.", "wslc.portMappings", policy);
             mappings.Add((JsonNode)new JsonObject { ["windowsPort"] = windows, ["containerPort"] = Port(entry.Value, policy) });
         }
         return mappings;
@@ -203,7 +205,8 @@ public sealed class SetMxcWslcConfigCommand : MxcPolicyCmdlet
     private int Port(object? value, MxcPolicy policy)
     {
         if (!LanguagePrimitives.TryConvertTo(value, out int port) || port is < 1 or > 65535)
-            Fail("MxcInvalidPolicy", $"'{value}' is not a port from 1 to 65535", "wslc.portMappings", policy);
+            Fail("MxcInvalidPolicy", $"'{value}' is not a port from 1 to 65535",
+                "Give -PortMapping as @{ port of this machine = port in the container }, both numbers.", "wslc.portMappings", policy);
         return port;
     }
 }
@@ -230,7 +233,7 @@ public sealed class AddMxcFileRuleCommand : MxcPolicyCmdlet
     protected override void ProcessRecord()
     {
         if (ReadOnly is null && ReadWrite is null && Deny is null)
-            Fail("MxcNoRule", "Give -ReadOnly, -ReadWrite or -Deny.", target: Policy);
+            Fail("MxcNoRule", "no rule was given", "Give -ReadOnly, -ReadWrite or -Deny.", target: Policy);
         var policy = Policy.Clone();
         Add(ReadOnly, policy.ReadOnlyPaths, "filesystem.readonlyPaths", policy);
         Add(ReadWrite, policy.ReadWritePaths, "filesystem.readwritePaths", policy);
@@ -279,45 +282,55 @@ public sealed class AddMxcNetworkRuleCommand : MxcPolicyCmdlet
     [Parameter]
     public SwitchParameter HostLoopback { get; set; }
 
+    private const string CheckName = "Check the spelling and that this machine can resolve it, or give its addresses with -Cidr.";
+
     protected override void ProcessRecord()
     {
-        if (Egress == Ingress) Fail("MxcInvalidPolicy", "give exactly one of -Egress and -Ingress", "network", Policy);
-        if (Allow == Deny) Fail("MxcInvalidPolicy", "give exactly one of -Allow and -Deny", "network", Policy);
+        if (Egress == Ingress) Fail("MxcInvalidPolicy", $"{(Egress ? "both" : "neither")} of -Egress and -Ingress was given",
+            "Give exactly one of -Egress and -Ingress.", "network", Policy);
+        if (Allow == Deny) Fail("MxcInvalidPolicy", $"{(Allow ? "both" : "neither")} of -Allow and -Deny was given",
+            "Give exactly one of -Allow and -Deny.", "network", Policy);
         var policy = Policy.Clone();
 
         if (Ingress)
         {
             if (Cidr is not null || Port is not null || Protocol is not null || HostName is not null)
-                Fail("MxcInvalidPolicy", "MXC has no ingress rules, only the default and hostLoopback", "network.ingress", Policy);
+                Fail("MxcInvalidPolicy", "MXC has no ingress rules, only the default and hostLoopback",
+                    "Use -Ingress with -Allow or -Deny, and -HostLoopback for that setting.", "network.ingress", Policy);
             if (HostLoopback) policy.HostLoopbackAllow = Allow;
             else policy.IngressDefaultAllow = Allow;
             WriteObject(policy);
             return;
         }
 
-        if (HostLoopback) Fail("MxcInvalidPolicy", "-HostLoopback goes with -Ingress", "network.egress", Policy);
+        if (HostLoopback) Fail("MxcInvalidPolicy", "-HostLoopback was given with -Egress", "Use it with -Ingress.", "network.egress", Policy);
         var field = Allow ? "network.egress.allow" : "network.egress.deny";
         if (Cidr is not { Length: > 0 } && HostName is not { Length: > 0 })
-            Fail("MxcInvalidPolicy", "give -Cidr or -HostName (0.0.0.0/0 and ::/0 are every address)", field, Policy);
+            Fail("MxcInvalidPolicy", "no destination was given", "Give -Cidr or -HostName (0.0.0.0/0 and ::/0 are every address).", field, Policy);
 
         var protocol = Protocol?.ToLowerInvariant() is var p && p == "any" ? null : p;
         foreach (var port in Port ?? Array.Empty<int>())
-            if (port is < 1 or > 65535) Fail("MxcInvalidPolicy", $"{port} is outside 1-65535", field + ".ports.port", Policy);
-        if (protocol == "icmp" && Port is { Length: > 0 }) Fail("MxcInvalidPolicy", "icmp has no ports", field + ".ports.port", Policy);
+            if (port is < 1 or > 65535) Fail("MxcInvalidPolicy", $"{port} is outside 1-65535", "Give -Port from 1 to 65535.", field + ".ports.port", Policy);
+        if (protocol == "icmp" && Port is { Length: > 0 }) Fail("MxcInvalidPolicy", "icmp has no ports",
+            "Leave out -Port, or choose -Protocol Tcp or Udp.", field + ".ports.port", Policy);
 
         var destinations = new List<(string Cidr, string? Host)>();
         foreach (var text in Cidr ?? Array.Empty<string>())
         {
             var problem = global::Microsoft.PowerShell.Mxc.Cidr.Problem(text, out var parsed);
-            if (problem is not null) Fail("MxcInvalidPolicy", $"'{text}' {problem}", field + ".to.cidr", Policy);
+            if (problem is not null) Fail("MxcInvalidPolicy", $"'{text}' {problem}",
+                "Give -Cidr as an address and a prefix length, such as 10.0.0.0/8 or 192.0.2.7/32.", field + ".to.cidr", Policy);
             destinations.Add((parsed.ToString(), null));
         }
         foreach (var name in HostName ?? Array.Empty<string>())
         {
             IPAddress[] addresses = Array.Empty<IPAddress>();
             try { addresses = Dns.GetHostAddresses(name); }
-            catch (Exception e) when (e is SocketException or ArgumentException) { Fail("MxcHostNotResolved", $"'{name}': {e.Message}", field, Policy); }
-            if (addresses.Length == 0) Fail("MxcHostNotResolved", $"'{name}' has no address", field, Policy);
+            catch (Exception e) when (e is SocketException or ArgumentException)
+            {
+                Fail("MxcHostNotResolved", $"'{name}' was not resolved: {e.Message}", CheckName, field, Policy, e);
+            }
+            if (addresses.Length == 0) Fail("MxcHostNotResolved", $"'{name}' has no address", CheckName, field, Policy);
             foreach (var address in addresses)
             {
                 // An IPv6 scope id means nothing inside the container.
@@ -360,7 +373,8 @@ public sealed class SetMxcUiRuleCommand : MxcPolicyCmdlet
         var policy = Policy.Clone();
         if (bound.ContainsKey(nameof(Clipboard)))
         {
-            if (!Enum.IsDefined(Clipboard)) Fail("MxcInvalidPolicy", $"'{Clipboard}' is not one of none, read, write, all", "ui.clipboard", Policy);
+            if (!Enum.IsDefined(Clipboard)) Fail("MxcInvalidPolicy", $"'{Clipboard}' is not one of none, read, write, all",
+                "Give -Clipboard one of those.", "ui.clipboard", Policy);
             policy.Clipboard = Clipboard;
         }
         if (bound.ContainsKey(nameof(AllowUi))) policy.UiDisable = !AllowUi;
@@ -391,7 +405,7 @@ public sealed class SetMxcEnvironmentRuleCommand : MxcPolicyCmdlet
 
     protected override void ProcessRecord()
     {
-        if (Allow is null && Deny is null) Fail("MxcNoRule", "Give -Allow or -Deny.", target: Policy);
+        if (Allow is null && Deny is null) Fail("MxcNoRule", "no rule was given", "Give -Allow or -Deny.", target: Policy);
         var policy = Policy.Clone();
         if (Allow is not null) policy.Sidecar.EnvironmentAllow = Allow.Distinct().ToList();
         if (Deny is not null)

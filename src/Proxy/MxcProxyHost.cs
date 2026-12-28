@@ -37,8 +37,8 @@ public static class MxcProxyHost
         ProxyCommand? command;
         lock (state)
         {
-            state.Commands ??= (ProxyCache.TryReadMetadata(state.Folder, state.FilesHash) is { } json ? ProxyMetadata.Parse(json)
-                : throw new MxcException("MxcProxyDamaged", $"The cached proxy of {binding.ModuleName} is damaged. Import the module again.")).Commands
+            state.Commands ??= (ProxyCache.ReadMetadata(state.Folder, state.FilesHash, null, out var why) is { } json ? ProxyMetadata.Parse(json)
+                : throw new MxcException("MxcProxyDamaged", $"The parameters of {name} can't be looked up: the cached proxy of {binding.ModuleName} in {state.Folder} can't be used, because {why}. Import the module again with -Force, which makes the proxy anew.")).Commands
                 .ToDictionary(c => c.Name, StringComparer.OrdinalIgnoreCase);
             if (!state.Commands.TryGetValue(name, out command)) return null;
         }
@@ -47,7 +47,7 @@ public static class MxcProxyHost
         {
             var bound = ToParameters(boundParameters);
             var live = (List<ProxyParameter>)Ask(state, Signature("d", name, null, null, bound),
-                () => ProxyMetadata.ParseParameters(binding.Session.GetDynamicParametersJson(binding.ModuleManifestPath, name, bound)));
+                () => ParseLive(binding, name, binding.Session.GetDynamicParametersJson(binding.ModuleManifestPath, name, bound)));
             var known = command.Parameters.Where(p => !p.IsDynamic).SelectMany(p => p.Aliases.Prepend(p.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
             parameters = command.LateParameters.Where(p => !p.IsDynamic).Concat(live.Where(p => !p.Aliases.Prepend(p.Name).Any(known.Contains)
                 && !Names.IsCommonParameter(p.Name, command.SupportsShouldProcess)));
@@ -55,6 +55,15 @@ public static class MxcProxyHost
         var result = new RuntimeDefinedParameterDictionary();
         foreach (var p in parameters) result[p.Name] = Build(p);
         return result;
+    }
+
+    private static List<ProxyParameter> ParseLive(MxcProxyBinding binding, string command, string json)
+    {
+        try { return ProxyMetadata.ParseParameters(json); }
+        catch (MxcException e)
+        {
+            throw new MxcException(e.ErrorId, $"The dynamic parameters of {command} can't be used here. {e.Message} They come from its dynamicparam block or GetDynamicParameters method in {binding.ModuleManifestPath}.", e.Field, e.Policy, e);
+        }
     }
 
     /// <summary>The remove handler: detaches the module and stops the container when nothing else uses it.</summary>
@@ -159,6 +168,7 @@ public static class MxcProxyHost
                 results.Add(new CompletionResult(literal, Label(Get("listItem")), CompletionResultType.ParameterValue, Label(Get("toolTip"))));
             }
         }
+        // Not an answer our server gives. As with a container that doesn't answer (design D13), there are no completions then.
         catch (Exception e) when (e is JsonException or InvalidOperationException or ArgumentException) { results.Clear(); }
         return results;
     }

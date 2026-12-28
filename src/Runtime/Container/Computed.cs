@@ -33,7 +33,7 @@ internal sealed partial class Server
         ScriptBlock? Compile(string text)
         {
             try { return scope.NewBoundScriptBlock(ScriptBlock.Create(text)); }
-            catch (RuntimeException e) when (e is not PipelineStoppedException) { return null; }
+            catch (RuntimeException e) when (e is not PipelineStoppedException) { return null; }    // the column stays blank, as for one that fails
         }
     }
 
@@ -70,7 +70,7 @@ internal sealed partial class Server
                 _ => output.Select(Part).ToArray(),
             };
         }
-        catch (Exception e) when (e is not PipelineStoppedException) { return null; }
+        catch (Exception e) when (e is not PipelineStoppedException) { return null; }       // a blank column, not an error of the command
 
         object? Part(PSObject? part) => part is null ? null : Snapshot.Of(part, undo);
     }

@@ -52,3 +52,16 @@ function New-RealSession([string] $LanguageMode = 'FullLanguage', [string] $Name
     $s.AddModule($WidgetsPath)
     $s
 }
+
+function Get-Length([string] $Path) { (Test-Path $Path) ? (Get-Item $Path).Length : 0 }
+# For Watch-Widget, which adds a mark to the file every 20 ms until it is stopped. A stop asks first and interrupts a busy
+# command half a second later or more (StopGrace in Runtime), so the marks may go on until then. They must end within
+# 3 seconds, before Runtime would end the whole container (StopLimit).
+function Assert-Still([string] $Path, [switch] $MayBeEmpty) {
+    $length = -1; $w = [Diagnostics.Stopwatch]::StartNew()
+    while (($now = Get-Length $Path) -ne $length) {
+        $w.Elapsed.TotalSeconds | Should -BeLessThan 3 -Because "the command must have stopped, but it still wrote mark $now"
+        $length = $now; Start-Sleep -Milliseconds 700
+    }
+    if (-not $MayBeEmpty) { $length | Should -BeGreaterThan 0 -Because 'the command must have run' }
+}

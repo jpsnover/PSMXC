@@ -12,13 +12,15 @@ public abstract class MxcContainerCmdlet : MxcRuntimeCmdlet
         foreach (var id in ids ?? Array.Empty<int>())
         {
             var found = all.Find(c => c.Id == id && id != 0);
-            if (found is not null) yield return found; else NotFound($"This PowerShell started no container with the process id {id} that is still running.", id);
+            if (found is not null) yield return found; else NotFound(id == 0
+                ? "No container can be found by the id 0: that stands for a WSL container, which has no process id here. Use -PolicyName, or pipe what Get-MxcContainer returns."
+                : $"No container was found by the process id {id}: this PowerShell started none with it that still runs. Get-MxcContainer lists those that do.", id);
         }
         foreach (var name in policyNames ?? Array.Empty<string>())
         {
             var pattern = WildcardPattern.Get(name, WildcardOptions.IgnoreCase);
             var found = all.Where(c => pattern.IsMatch(c.PolicyName ?? "")).ToArray();
-            if (found.Length == 0 && !WildcardPattern.ContainsWildcardCharacters(name)) NotFound($"This PowerShell runs no container under a policy named '{name}'.", name);
+            if (found.Length == 0 && !WildcardPattern.ContainsWildcardCharacters(name)) NotFound($"No container was found by the policy name '{name}': this PowerShell runs none under it. Get-MxcContainer lists those that run.", name);
             foreach (var c in found) yield return c;
         }
         if (ids is null && policyNames is null) foreach (var c in all) yield return c;
@@ -55,10 +57,14 @@ public sealed class StopMxcContainerCommand : MxcContainerCmdlet
         {
             if (c.HasExited || !ShouldProcess(c.ToString())) continue;
             string? failure = null;
-            try { if (!c.Stop()) failure = "it is still running"; }
-            catch (Exception e) when (e is not PipelineStoppedException) { failure = e.Message; }
+            Exception? inner = null;
+            try { if (!c.Stop()) failure = "it still runs after 10 seconds"; }
+            catch (Exception e) when (e is not PipelineStoppedException) { (failure, inner) = (ContainerFault.Clause(e.Message), e); }
+            // One error for each, and the others are still stopped.
             if (failure is not null)
-                WriteError(new ErrorRecord(new InvalidOperationException($"The container {c} could not be stopped: {failure}."), "MxcStopFailed", ErrorCategory.CloseError, c));
+                WriteError(new ErrorRecord(new InvalidOperationException(
+                    $"The container {c} could not be stopped: {failure}. See with Get-MxcContainer whether it is still there. It ends at the latest when this PowerShell exits.", inner),
+                    "MxcStopFailed", ErrorCategory.CloseError, c));
         }
     }
 }

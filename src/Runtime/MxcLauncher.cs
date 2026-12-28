@@ -29,16 +29,16 @@ internal sealed partial class MxcLauncher : IMxcLauncher
             throw new MxcException("MxcPolicyNotEnforced",
                 $"MXC policy '{policy}' cannot be fully enforced here: " +
                 string.Join("; ", gaps.Select(g => $"{g.Field} ({g.Backend}): {g.Reason}")) +
-                ". Use -AllowUnenforced to launch anyway.", gaps[0].Field, policy);
+                ". Nothing was started. Change these fields, choose another containment (Get-MxcBackend lists them), or use -AllowUnenforced to launch without this protection.", gaps[0].Field, policy);
 
         if (policy.UiDisable && !OperatingSystem.IsLinux() && !IsMicroVm(policy) && IsPowerShell(request.Process.CommandLine))
             throw new MxcException("MxcUiRequiredForPowerShell",
-                $"MXC policy '{policy}' sets ui.disable to true, and pwsh cannot start without it. Use New-MxcPolicy -ForPowerShell or Set-MxcUiRule -AllowUi.",
+                $"PowerShell was not started under MXC policy '{policy}': it sets ui.disable to true, and pwsh cannot start without access to the UI. Use New-MxcPolicy -ForPowerShell or Set-MxcUiRule -AllowUi.",
                 "ui.disable", policy);
 
         if (request.Process.WorkingDirectory is { } cwd && !service.IsPathGranted(policy, cwd, write: false))
             throw new MxcException("MxcWorkingDirectoryNotGranted",
-                $"MXC policy '{policy}' does not grant the working directory '{cwd}' (process.cwd). Use -WorkingDirectory to name a granted path.",
+                $"The process was not started: MXC policy '{policy}' does not grant its working directory '{cwd}' (process.cwd). Use -WorkingDirectory to name a granted path, or add this one with Add-MxcFileRule.",
                 "process.cwd", policy);
     }
 
@@ -100,7 +100,8 @@ internal sealed partial class MxcLauncher : IMxcLauncher
         catch (Exception e) when (e is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
         {
             throw new MxcException("MxcNotAvailable",
-                $"The MXC native library could not be loaded on this platform: {e.Message}", null, policy, e);
+                $"Nothing was started under policy '{policy}': MXC's native library could not be loaded from '{ModuleInitializer.MxcLibrary()}': {ContainerFault.Clause(e.Message)}. " +
+                "If that file is missing or damaged, install the module again. If its folder is missing too, this copy of the module has no MXC for this system.", null, policy, e);
         }
     }
 
@@ -112,15 +113,19 @@ internal sealed partial class MxcLauncher : IMxcLauncher
                 $"The WSL container for policy '{policy}' was not started: another one is using the same image store (wslc.storagePath), and MXC runs one " +
                 "program at a time from a store. Wait until the other has ended, or give this policy a store of its own with Set-MxcWslcConfig -StoragePath. " +
                 $"Sessions do not have this limit. MXC reported: {e.Message}", "wslc.storagePath", policy, e);
-        var id = e.Code switch
-        {
-            ErrorCode.PolicyValidation or ErrorCode.MalformedRequest => "MxcPolicyRejected",
-            ErrorCode.UnsupportedContainment or ErrorCode.BackendUnavailable => "MxcBackendUnavailable",
-            _ => "MxcLaunchFailed",
-        };
         var field = FindField(e.Message);
         var at = field is null || e.Message.Contains(field, StringComparison.Ordinal) ? "" : $" ({field})";
-        return new MxcException(id, $"MXC refused policy '{policy}'{at}: {e.Message}", field, policy, e);
+        var (id, what, next) = e.Code switch
+        {
+            ErrorCode.PolicyValidation or ErrorCode.MalformedRequest =>
+                ("MxcPolicyRejected", $"MXC refused policy '{policy}'", $"Correct {field ?? "what it names"} in the policy, and check it with Test-MxcPolicy."),
+            ErrorCode.UnsupportedContainment or ErrorCode.BackendUnavailable =>
+                ("MxcBackendUnavailable", $"MXC cannot use the containment '{policy.Containment}' of policy '{policy}' here", "Get-MxcBackend shows which this computer has and what the others need."),
+            _ => ("MxcLaunchFailed", $"MXC could not run a contained process under policy '{policy}'", field == "process.commandLine"
+                ? "Check that the program exists and that the policy grants read access to its folder."
+                : "Check the policy with Test-MxcPolicy, and the containment with Get-MxcBackend."),
+        };
+        return new MxcException(id, $"{what}{at}: {ContainerFault.Clause(e.Message)}. {next}", field, policy, e);
     }
 
     /// <summary>MXC names the field only in its message text.</summary>
@@ -142,10 +147,11 @@ internal sealed partial class MxcLauncher : IMxcLauncher
     {
         if (!OperatingSystem.IsWindows() || request.Policy.Containment is not ("process" or "processcontainer"))
             throw new MxcException("MxcDenialCaptureUnavailable",
-                $"MXC records denials only for Windows process containers, not for '{request.Policy.Containment}' on this platform.",
+                $"The command was not started under policy '{request.Policy}': its denials were to be recorded, which MXC does only for the containment 'process' on Windows, not for '{request.Policy.Containment}' here. " +
+                "Run it without recording denials, or on Windows with that containment.",
                 "processContainer.captureDenials", request.Policy);
         if (request.DenialsPath is null)
-            throw new MxcException("MxcDenialsPathRequired", "A permissive launch must record denials; set DenialsPath.", null, request.Policy);
+            throw new MxcException("MxcDenialsPathRequired", $"Nothing was started under policy '{request.Policy}': a permissive launch must record what the policy would have denied, and the request has no DenialsPath. Set it to the file to write.", null, request.Policy);
 
         var root = JsonNode.Parse(json)!.AsObject();
         if (root["processContainer"] is not JsonObject section) root["processContainer"] = section = new JsonObject();
@@ -176,7 +182,8 @@ internal sealed partial class MxcLauncher : IMxcLauncher
             var path = Path.GetFullPath(Directory.Exists(configured) ? Path.Combine(configured, exe) : configured);
             if (IsStoreBuild(path)) throw new MxcException("MxcPwshNotFound", $"MXC_PWSH_PATH names '{configured}', which MXC cannot contain. {StoreRefused}");
             if (File.Exists(path)) return path;
-            throw new MxcException("MxcPwshNotFound", $"MXC_PWSH_PATH names '{configured}', which does not contain {exe}.");
+            throw new MxcException("MxcPwshNotFound", $"The PowerShell for containers was not found: MXC_PWSH_PATH names '{configured}', and there is no file '{path}'. " +
+                $"Set it to {exe} of a PowerShell 7.4 or later from the MSI or ZIP package, or to its folder, or remove the variable.");
         }
 
         var candidates = new List<string>();
@@ -191,7 +198,7 @@ internal sealed partial class MxcLauncher : IMxcLauncher
 
         return candidates.Select(d => Path.Combine(d, exe)).FirstOrDefault(File.Exists)
             ?? throw new MxcException("MxcPwshNotFound",
-                $"No PowerShell that MXC can contain was found. {StoreRefused}");
+                $"No PowerShell that MXC can contain was found{(candidates.Count == 0 ? "" : $": there is no {exe} in {string.Join(", ", candidates.Select(static d => $"'{d}'"))}")}. {StoreRefused}");
     }
 
     private const string StoreRefused = "MXC refuses the Microsoft Store (MSIX) build. " +

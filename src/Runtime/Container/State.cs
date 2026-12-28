@@ -21,7 +21,7 @@ internal sealed partial class Server
     private int _stateSequence;
     private JsonObject? _preferences;       // in force now
     private (CultureInfo Culture, CultureInfo UI)? _culture;
-    private (string Path, string Mode, string Reason)? _noLocation;     // the caller's location that could not be made current
+    private (string Path, string Mode, Exception Reason)? _noLocation;     // the caller's location that could not be made current
     private bool _noLocationTold;
     // What the host has or was told: changes against it are the module's.
     private readonly Dictionary<string, string> _hostEnvironment = CurrentEnvironment();
@@ -43,7 +43,8 @@ internal sealed partial class Server
         _stateSequence = (int)change["n"]!;
         foreach (var (name, value) in change["e"] as JsonObject ?? new())
         {
-            try { Environment.SetEnvironmentVariable(name, (string?)value); } catch (ArgumentException) { continue; }
+            try { Environment.SetEnvironmentVariable(name, (string?)value); }
+            catch (ArgumentException) { continue; }     // a name that this system cannot have, such as Windows' own =C:
             if (value is null) _hostEnvironment.Remove(name); else _hostEnvironment[name] = (string)value!;
         }
         if ((string?)change["l"] is { } path)
@@ -56,7 +57,7 @@ internal sealed partial class Server
                 Environment.CurrentDirectory = path;    // for .NET and native code
                 _hostLocation = path;
             }
-            catch (Exception e) when (e is not PipelineStoppedException) { _noLocation = (path, (string?)change["u"] ?? "Warn", e.Message); }
+            catch (Exception e) when (e is not PipelineStoppedException) { _noLocation = (path, (string?)change["u"] ?? "Warn", e); }
         }
         if (change["c"] is not null || change["cu"] is not null)
         {
@@ -69,14 +70,14 @@ internal sealed partial class Server
         {
             // For the output of native programs. Not every container has a console to set it on.
             try { if (Console.OutputEncoding.WebName != encoding) Console.OutputEncoding = Encoding.GetEncoding(encoding); }
-            catch (Exception e) when (e is ArgumentException or IOException or NotSupportedException or System.Security.SecurityException) { }
+            catch (Exception e) when (e is ArgumentException or IOException or NotSupportedException or System.Security.SecurityException) { /* It keeps the encoding it has. */ }
         }
     }
 
     private static CultureInfo? Culture(string? name)
     {
         try { return name is null ? null : CultureInfo.GetCultureInfo(name); }
-        catch (CultureNotFoundException) { return null; }
+        catch (CultureNotFoundException) { return null; }       // not every container has all of them; it keeps its own
     }
 
     private void UseCulture()
@@ -89,11 +90,14 @@ internal sealed partial class Server
     {
         if (_noLocation is not var (path, mode, reason)) return;
         if (mode == "Error")
-            throw new RuntimeException($"The current location '{path}' cannot be used in the container: {reason}", null,
-                new ErrorRecord(new InvalidOperationException($"The current location '{path}' cannot be used in the container: {reason}"), "MxcLocationNotAvailable", ErrorCategory.ObjectNotFound, path));
+        {
+            var text = $"The command was not run: the current location '{path}' cannot be used in the container: {reason.Message.TrimEnd('.', ' ')}. " +
+                "Change to another granted folder, grant the folders above this one, or set the policy's onUngrantedLocation to Warn.";
+            throw new RuntimeException(text, reason, new ErrorRecord(new InvalidOperationException(text, reason), "MxcLocationNotAvailable", ErrorCategory.ObjectNotFound, path));
+        }
         if (_noLocationTold || mode == "Ignore") return;
         _noLocationTold = true;
-        EmitText("W", $"{path} cannot be used in the container, so the contained location does not change: {reason}");
+        EmitText("W", $"{path} cannot be used in the container, so the contained location does not change: {reason.Message}");
     }
 
     private void UsePreferences(JsonObject? values)
@@ -110,7 +114,8 @@ internal sealed partial class Server
                 "ConfirmPreference" => Enum.Parse<ConfirmImpact>((string)node!),
                 _ => Enum.Parse<ActionPreference>((string)node!),
             };
-            try { _loopCommand.SessionState.PSVariable.Set("global:" + name, value); } catch (SessionStateException) { } // a module made it read-only
+            try { _loopCommand.SessionState.PSVariable.Set("global:" + name, value); }
+            catch (SessionStateException) { /* A module made it read-only. */ }
         }
     }
 
@@ -124,7 +129,7 @@ internal sealed partial class Server
                 if (v["v"] is { } index) _loopCommand.SessionState.PSVariable.Set(name, o.Request.Payload[(int)index]);
                 else _loopCommand.SessionState.PSVariable.Remove(name);
             }
-            catch (SessionStateException) { }
+            catch (SessionStateException) { /* As above. */ }
         }
     }
 

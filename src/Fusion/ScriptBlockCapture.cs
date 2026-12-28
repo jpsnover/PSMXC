@@ -28,6 +28,7 @@ internal static class ScriptBlockCapture
     };
 
     /// <summary>Replaces every script block in an argument, including those in lists and dictionaries.</summary>
+    /// <param name="parameter">The argument, as an error message names it.</param>
     /// <exception cref="MxcException">A script block is present and the endpoint accepts none.</exception>
     internal static object? Convert(object? value, SessionState caller, PSLanguageMode endpoint, string parameter)
     {
@@ -66,20 +67,22 @@ internal static class ScriptBlockCapture
     }
 
     internal static MxcException NotAllowed(string parameter) => new("MxcScriptBlockNotAllowed",
-        $"The argument of -{parameter} is a script block, and this session's EndpointLanguageMode is NoLanguage. " +
-        "Import the module with -EndpointLanguageMode ConstrainedLanguage or FullLanguage to send script to the container.");
+        $"Sending {parameter} to the container failed: it is or contains a script block, and this session's EndpointLanguageMode is NoLanguage, which accepts only commands and values. " +
+        "Import the module again with Import-MxcModule -EndpointLanguageMode ConstrainedLanguage, or pass a value that is not script.");
 
-    private static MxcScriptBlock Capture(ScriptBlock block, SessionState caller, PSLanguageMode endpoint, string parameter, HashSet<ScriptBlock> outer)
+    private static MxcScriptBlock Capture(ScriptBlock block, SessionState caller, PSLanguageMode endpoint, string parameter, HashSet<ScriptBlock> outer, string? via = null)
     {
         if (endpoint == PSLanguageMode.NoLanguage) throw NotAllowed(parameter);
-        if (!outer.Add(block)) throw new MxcException("MxcScriptBlockRecursive", $"The script block for -{parameter} refers to itself through a variable.");
+        if (!outer.Add(block)) throw new MxcException("MxcScriptBlockRecursive",
+            $"Sending {parameter} to the container failed: its script block reads ${via}, which holds a script block that is already being sent, so it would never end. " +
+            $"Take ${via} out of the block, or define the recursive part as a function inside it.");
         var ast = block.Ast is FunctionDefinitionAst f ? f.Body : (ScriptBlockAst)block.Ast;
         var state = block.Module?.SessionState ?? caller;
         var values = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         foreach (var name in Reads(ast))
         {
             if (state.PSVariable.Get(name) is not { } variable) continue;
-            values[name] = variable.Value is ScriptBlock nested ? Capture(nested, caller, endpoint, parameter, outer)
+            values[name] = variable.Value is ScriptBlock nested ? Capture(nested, caller, endpoint, parameter, outer, name)
                 : Convert(variable.Value, caller, endpoint, parameter);
         }
         outer.Remove(block);

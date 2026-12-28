@@ -116,7 +116,7 @@ internal sealed class RecordFilter
         }
         catch (Exception e) when (e is XmlException or ArgumentException or InvalidOperationException)
         {
-            throw new MxcException("MxcProtocolError", $"The container sent an information record that cannot be read: {e.Message}", null, null, e);
+            throw ContainerFault.Protocol($"The container sent an information record that cannot be read: {ContainerFault.Clause(e.Message)}.", inner: e);
         }
     }
 

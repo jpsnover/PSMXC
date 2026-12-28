@@ -165,6 +165,10 @@ public sealed class MxcJob : Job
         var record = (reason as IContainsErrorRecord)?.ErrorRecord;
         record = record is null
             ? new ErrorRecord(reason, "MxcJobFailed", ErrorCategory.OperationStopped, this)
+            {
+                ErrorDetails = new ErrorDetails($"The contained job '{Name}' failed: {MxcTerminalText.Output(reason.Message)} " +
+                    "Invoke-MxcCommand with the same script block and policy shows the failure as it happens."),
+            }
             : new ErrorRecord(record, reason);
         lock (_errorLock)
             if (!Error.Any(e => e.Exception.Message == record.Exception.Message)) Error.Add(record);
@@ -191,7 +195,13 @@ public sealed class MxcJob : Job
             }
             catch (Exception e)
             {
-                lock (_errorLock) Error.Add(new ErrorRecord(e, "MxcJobCleanupFailed", ErrorCategory.CloseError, this));
+                var failed = new ErrorRecord(e, "MxcJobCleanupFailed", ErrorCategory.CloseError, this)
+                {
+                    ErrorDetails = new ErrorDetails($"The contained job '{Name}' ended, but cleaning up after it failed: " +
+                        $"{MxcTerminalText.Output(e.Message)} Look for its container with Get-MxcContainer, and end one still listed " +
+                        "with Stop-MxcContainer."),
+                };
+                lock (_errorLock) Error.Add(failed);
                 state = JobState.Failed;
             }
             finally { SetJobState(state); }

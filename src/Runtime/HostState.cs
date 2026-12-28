@@ -141,12 +141,12 @@ internal sealed class HostState
                 change["w"] = size.Width; change["h"] = size.Height;
             }
         }
-        catch (Exception) { }   // a host without a screen
+        catch (Exception) { /* A host without a screen. The container keeps the size it has. */ }
         try
         {
             if (System.Console.OutputEncoding.WebName is var encoding && encoding != _encoding) change["o"] = _encoding = encoding;
         }
-        catch (Exception) { }
+        catch (Exception) { /* A process without a console. The container keeps its own encoding for the output of programs. */ }
     }
 
     // ---- After an interrupted server ----

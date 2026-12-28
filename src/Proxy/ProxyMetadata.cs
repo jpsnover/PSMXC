@@ -24,28 +24,31 @@ public sealed class ProxyMetadata
 
     public static ProxyMetadata Parse(string json)
     {
-        if (json.Length > MaxDocumentChars) throw Bad("document", "it is too large");
+        if (json.Length > MaxDocumentChars) throw Bad("document", $"it has {json.Length} characters, more than {MaxDocumentChars}");
         try
         {
             using var doc = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 16 });
             return Read(doc.RootElement);
         }
-        catch (JsonException e) { throw new MxcException("MxcMetadataInvalid", "The module metadata is not valid JSON.", inner: e); }
+        catch (JsonException e) { throw new MxcException("MxcMetadataInvalid", $"The module metadata is not valid JSON{At(e)}. The server in the container writes it, so check what the module changes or prints while it is imported.", inner: e); }
         // A lone surrogate, raw or escaped.
-        catch (Exception e) when (e is InvalidOperationException or ArgumentException) { throw new MxcException("MxcMetadataInvalid", "The module metadata holds text that is not valid Unicode.", inner: e); }
+        catch (Exception e) when (e is InvalidOperationException or ArgumentException) { throw new MxcException("MxcMetadataInvalid", "The module metadata holds text that is not valid Unicode. Look for half of a surrogate pair in the names, values and help of the module's commands, and correct it.", inner: e); }
     }
+
+    /// <summary>Where the JSON goes wrong. Its message is left out: the text is a container's.</summary>
+    private static string At(Exception e) => e is JsonException { LineNumber: { } line } j ? $" (line {line + 1}, byte {j.BytePositionInLine + 1})" : "";
 
     private static ProxyMetadata Read(JsonElement root)
     {
         Expect(root, JsonValueKind.Object, "document");
         if (!root.TryGetProperty("schema", out var schema) || schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out var s) || s != 1)
-            throw Bad("schema", "only schema 1 is supported");
+            throw Bad("schema", "it is missing or not 1, the only one supported");
         if (!root.TryGetProperty("module", out var module)) throw Bad("module", "it is missing");
         Expect(module, JsonValueKind.Object, "module");
-        if (!Version.TryParse(Text(module, "version"), out var version)) throw Bad("module.version", "it is not a version");
+        if (!Version.TryParse(Text(module, "version"), out var version)) throw Bad("module.version", $"{Names.Show(Text(module, "version"))} is not a version");
         var guidText = Text(module, "guid");
         var guid = Guid.Empty;
-        if (!string.IsNullOrEmpty(guidText) && !Guid.TryParse(guidText, out guid)) throw Bad("module.guid", "it is not a GUID");
+        if (!string.IsNullOrEmpty(guidText) && !Guid.TryParse(guidText, out guid)) throw Bad("module.guid", $"{Names.Show(guidText)} is not a GUID");
         var result = new ProxyMetadata { Name = Names.Require(Names.Module, Text(module, "name"), "module.name"), Version = version, Guid = guid };
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -76,7 +79,7 @@ public sealed class ProxyMetadata
     /// <summary>Validates a list of parameters, as returned for dynamic parameters.</summary>
     public static List<ProxyParameter> ParseParameters(string json)
     {
-        if (json.Length > MaxDocumentChars) throw Bad("dynamic parameters", "the answer is too large");
+        if (json.Length > MaxDocumentChars) throw Bad("dynamic parameters", $"the answer has {json.Length} characters, more than {MaxDocumentChars}");
         try
         {
             using var doc = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 16 });
@@ -84,7 +87,7 @@ public sealed class ProxyMetadata
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException or ArgumentException)
         {
-            throw new MxcException("MxcMetadataInvalid", "The dynamic parameters are not valid JSON.", inner: e);
+            throw new MxcException("MxcMetadataInvalid", $"The container's answer is not valid JSON{At(e)}.", inner: e);
         }
     }
 
@@ -107,7 +110,7 @@ public sealed class ProxyMetadata
     }
 
     internal static MxcException Bad(string where, string why) =>
-        new("MxcMetadataInvalid", $"The module metadata was refused: {where}: {why}.", where);
+        new("MxcMetadataInvalid", $"The module metadata was refused: {where}: {why}. Correct that in the module.", where);
 
     internal static void Expect(JsonElement e, JsonValueKind kind, string where)
     {
@@ -127,7 +130,7 @@ public sealed class ProxyMetadata
     internal static bool Flag(JsonElement e, string name, bool missing = false)
     {
         if (!Has(e, name, out var v)) return missing;
-        return v.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => throw Bad(name, "expected a boolean") };
+        return v.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => throw Bad(name, $"expected true or false, found {v.ValueKind}") };
     }
 
     internal static IEnumerable<JsonElement> Items(JsonElement e, string name, int max)
@@ -135,7 +138,7 @@ public sealed class ProxyMetadata
         var v = e;
         if (e.ValueKind == JsonValueKind.Object && !Has(e, name, out v)) yield break;
         Expect(v, JsonValueKind.Array, name);
-        if (v.GetArrayLength() > max) throw Bad(name, $"more than {max} items");
+        if (v.GetArrayLength() > max) throw Bad(name, $"it has {v.GetArrayLength()} items, more than {max}");
         foreach (var item in v.EnumerateArray()) yield return item;
     }
 
@@ -182,9 +185,9 @@ public sealed class ProxyCommand
         var name = Names.Require(Names.Command, ProxyMetadata.Text(e, "name"), "commands.name");
         var kind = ProxyMetadata.Text(e, "kind");
         if (kind is null || !(kind.Equals("Cmdlet", StringComparison.OrdinalIgnoreCase) || kind.Equals("Function", StringComparison.OrdinalIgnoreCase) || kind.Equals("Filter", StringComparison.OrdinalIgnoreCase)))
-            throw ProxyMetadata.Bad("commands.kind", $"'{name}' has an unknown kind");
+            throw ProxyMetadata.Bad("commands.kind", $"'{name}' has the kind {Names.Show(kind)}, not Cmdlet, Function or Filter");
         var impact = ProxyMetadata.Text(e, "confirmImpact") ?? "Medium";
-        if (!Enum.TryParse<ConfirmImpact>(impact, true, out var parsed) || !Enum.IsDefined(parsed)) throw ProxyMetadata.Bad("commands.confirmImpact", $"'{name}' has an unknown value");
+        if (!Enum.TryParse<ConfirmImpact>(impact, true, out var parsed) || !Enum.IsDefined(parsed)) throw ProxyMetadata.Bad("commands.confirmImpact", $"'{name}' has {Names.Show(impact)}, not one of {string.Join(", ", Enum.GetNames<ConfirmImpact>())}");
         var set = ProxyMetadata.Text(e, "defaultParameterSet");
         var should = ProxyMetadata.Flag(e, "supportsShouldProcess");
         var advanced = ProxyMetadata.Flag(e, "isAdvanced", missing: true);
@@ -269,9 +272,9 @@ public sealed record ProxyParameterSet(string? Name, int? Position, bool Mandato
         int? position = null;
         if (ProxyMetadata.Has(e, "position", out var p))
         {
-            if (p.ValueKind != JsonValueKind.Number || !p.TryGetInt32(out var i)) throw ProxyMetadata.Bad("sets.position", "expected an integer");
+            if (p.ValueKind != JsonValueKind.Number || !p.TryGetInt32(out var i)) throw ProxyMetadata.Bad("sets.position", $"expected an integer, found {p.ValueKind}");
             // int.MinValue is how PowerShell spells "named".
-            if (i != int.MinValue) position = i >= 0 ? i : throw ProxyMetadata.Bad("sets.position", "it is negative");
+            if (i != int.MinValue) position = i >= 0 ? i : throw ProxyMetadata.Bad("sets.position", $"{i} is negative");
         }
         return new(name, position, ProxyMetadata.Flag(e, "mandatory"), ProxyMetadata.Flag(e, "valueFromPipeline"),
             ProxyMetadata.Flag(e, "valueFromPipelineByPropertyName"), ProxyMetadata.Flag(e, "valueFromRemainingArguments"));

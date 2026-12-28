@@ -40,7 +40,7 @@ internal sealed class NativeOutput
     public void Complete()
     {
         try { _items.CompleteAdding(); }
-        catch (ObjectDisposedException) { }
+        catch (ObjectDisposedException) { /* The cmdlet was stopped and disposed of this first: nobody waits for the end. */ }
     }
 
     /// <summary>Nothing more will be read: readers that wait for room are let go.</summary>

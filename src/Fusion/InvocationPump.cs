@@ -83,7 +83,9 @@ internal sealed class InvocationPump : IDisposable
     internal ErrorRecord? UnreportedFailure => _writerFailed ? null : _succeeded switch
     {
         true => _failure,
-        false => _error ?? new ErrorRecord(new MxcException("MxcCommandFailed", "The contained command failed."), "MxcCommandFailed", ErrorCategory.NotSpecified, null),
+        false => _error ?? new ErrorRecord(new MxcException("MxcCommandFailed",
+            $"Running {Commands} in session '{_session.Name}' failed: the command set $? to false and wrote no error that says why. Run it with -Verbose and -Debug to see what it reports."),
+            "MxcCommandFailed", ErrorCategory.NotSpecified, null),
         null => _error,
     };
 
@@ -95,9 +97,22 @@ internal sealed class InvocationPump : IDisposable
     /// <summary>Finish with each input, its results included, before the caller gets to write the next one.</summary>
     internal bool MarkInput { get; init; }
 
+    private string Commands => string.Join(" | ", _stages.Select(static s => s.Command));
+
     internal void Start(PSCmdlet caller)
     {
         if (_invocation is not null) return;
+        try { Invoke(caller); }
+        catch (Exception e) when (e is not (PipelineStoppedException or MxcException or IContainsErrorRecord)) { throw Unexpected(e); }
+    }
+
+    /// <summary>Gives an error that has no id of its own one, and says what was being done.</summary>
+    private MxcException Unexpected(Exception e) => new("MxcInvocationFailed",
+        $"Running {Commands} in session '{_session.Name}' failed: {e.Message} ({e.GetType().Name}; the session is {_session.State}). " +
+        "Look for the container with Get-MxcContainer. If it is not there, start a new one by importing the module again with Import-MxcModule -Force.", inner: e);
+
+    private void Invoke(PSCmdlet caller)
+    {
         // The first start can take seconds. Wait for it here so that Ctrl-C works meanwhile.
         if (_session.State is MxcSessionState.NotStarted or MxcSessionState.Starting)
         {
@@ -227,7 +242,7 @@ internal sealed class InvocationPump : IDisposable
     /// </summary>
     private void Throw(PSCmdlet writer, Exception failure)
     {
-        var error = ToErrorRecord(failure);
+        var error = ToErrorRecord(failure is MxcException or IContainsErrorRecord ? failure : Unexpected(failure));
         _writerFailed = true;
         var owner = failure is MxcTerminatingException { StageIndex: >= 0 } e && e.StageIndex < _owners.Count ? _owners[e.StageIndex] : null;
         if (failure is not MxcTerminatingException { StatementOnly: false })
@@ -273,11 +288,17 @@ internal sealed class InvocationPump : IDisposable
 
     internal static ErrorRecord ToErrorRecord(Exception e) => e switch
     {
-        MxcException { Policy: { } policy } m => new ErrorRecord(m, m.ErrorId, ErrorCategory.PermissionDenied, policy),
-        MxcException m => new ErrorRecord(m, m.ErrorId, ErrorCategory.InvalidOperation, null),
+        MxcException m => ToErrorRecord(m),
         IContainsErrorRecord { ErrorRecord: { } record } => new ErrorRecord(record, null),
         _ => new ErrorRecord(e, "MxcInvocationFailed", ErrorCategory.NotSpecified, null),
     };
+
+    private static ErrorRecord ToErrorRecord(MxcException e)
+    {
+        var record = new ErrorRecord(e, e.ErrorId, e.Policy is null ? ErrorCategory.InvalidOperation : ErrorCategory.SecurityError, e.Policy);
+        if (e.Field is { } field && !e.Message.Contains(field, StringComparison.Ordinal)) record.ErrorDetails = new ErrorDetails($"{e.Message} (policy field: {field})");
+        return record;
+    }
 
     internal static void ThrowIfStopping(PSCmdlet cmdlet)
     {

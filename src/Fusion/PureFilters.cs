@@ -99,7 +99,7 @@ internal sealed class PureFilters
         if (ast.CommandElements.Any(static e => e is VariableExpressionAst { Splatted: true })) return "its arguments are splatted";
         if (_resolver.HasDefaults(command.Name)) return "$PSDefaultParameterValues changes it";
         var binding = StaticParameterBinder.BindCommand(ast, resolve: true);
-        if (binding.BindingExceptions.Count > 0) return "its parameters cannot be read from the script";
+        if (binding.BindingExceptions.Values.FirstOrDefault() is { } failed) return $"its parameters cannot be read from the script: {failed.BindingException.Message}";
         var allowed = s_filters[command.ImplementingType.Name];
         foreach (var name in binding.BoundParameters.Keys)
         {
@@ -163,7 +163,7 @@ internal sealed class PureFilters
                     if (key is not StringConstantExpressionAst k || result.ContainsKey(k.Value)
                         || item is not PipelineAst { PipelineElements: [CommandExpressionAst { Redirections.Count: 0 } e] })
                     {
-                        problem = "a hashtable must have constant keys and simple values";
+                        problem = $"a hashtable must have different constant keys and simple values, unlike the entry '{Short(key)}'";
                         return false;
                     }
                     if (!TryValue(e.Expression, out var v, out problem)) return false;
@@ -189,7 +189,9 @@ internal sealed class PureFilters
         foreach (var node in block.FindAll(static _ => true, searchNestedScriptBlocks: true))
         {
             if (!s_nodes.Contains(node.GetType())) return $"'{Short(node)}' is not allowed in a moved script block";
-            if (CheckNode(node, reads, writes) is { } problem) return problem;
+            if (CheckNode(node, reads, writes) is not { } problem) continue;
+            // A command is named already, and its arguments are not shown: they can hold anything.
+            return node is ScriptBlockAst or NamedBlockAst or CommandAst || problem.Contains(Short(node), StringComparison.Ordinal) ? problem : $"{problem}: '{Short(node)}'";
         }
 
         foreach (var name in writes)
@@ -405,5 +407,5 @@ internal sealed class PureFilters
         return false;
     }
 
-    private static string Short(Ast node) => node.Extent.Text is { Length: > 40 } t ? t[..40] + "..." : node.Extent.Text;
+    internal static string Short(Ast node) => node.Extent.Text is { Length: > 40 } t ? t[..40] + "..." : node.Extent.Text;
 }

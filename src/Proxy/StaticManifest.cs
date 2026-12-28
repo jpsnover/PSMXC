@@ -16,7 +16,7 @@ internal static class StaticManifest
         var text = File.ReadAllText(path);
         if (!StartsWithHashtable(text)) throw Bad(path, "it does not start with a hashtable");
         var ast = Parser.ParseInput(text, path, out _, out var errors);
-        if (errors.Length > 0) throw Bad(path, errors[0].Message);
+        if (errors.Length > 0) throw Bad(path, $"line {errors[0].Extent.StartLineNumber}: {Names.Clause(errors[0].Message)}");
         if (ast.EndBlock is not { Statements.Count: 1 } end || ast.UsingStatements.Count > 0 || ast.ParamBlock is not null
             || end.Statements[0] is not PipelineAst { PipelineElements.Count: 1 } p || p.PipelineElements[0] is not CommandExpressionAst { Expression: HashtableAst table })
             throw Bad(path, "it is not a single hashtable");
@@ -36,7 +36,7 @@ internal static class StaticManifest
         return false;
     }
 
-    private static MxcException Bad(string path, string why) => new("MxcManifestInvalid", $"The manifest {path} can't be read as data: {why}.");
+    private static MxcException Bad(string path, string why) => new("MxcManifestInvalid", $"The manifest {path} can't be read as data: {why}. A manifest is one hashtable, @{{ ... }}, with only comments before it and nothing after it.");
 
     private static Hashtable Table(HashtableAst t, string root)
     {

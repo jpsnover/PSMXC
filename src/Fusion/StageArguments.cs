@@ -36,11 +36,11 @@ internal static class StageArguments
             if (HostOnly.Contains(name) || (simple && (s_common.Contains(name) || name is "MxcInputObject" or "MxcArguments"))) continue;
             var value = entry.Value;
             if (paths.ContainsKey(name) || s_pathNames.Contains(name)) value = ResolvePaths(value, caller);
-            result.Add(new MxcParameter(name, ScriptBlockCapture.Convert(value, caller, endpoint, name)));
+            result.Add(new MxcParameter(name, ScriptBlockCapture.Convert(value, caller, endpoint, $"-{name} of {command.Name}")));
         }
         if (simple && bound["MxcArguments"] is IEnumerable loose)
         {
-            foreach (var value in loose) result.Add(new MxcParameter(null, ScriptBlockCapture.Convert(value, caller, endpoint, "MxcArguments")));
+            foreach (var value in loose) result.Add(new MxcParameter(null, ScriptBlockCapture.Convert(value, caller, endpoint, $"an argument without a name of {command.Name}")));
         }
         return result;
     }

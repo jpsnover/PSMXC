@@ -27,7 +27,10 @@ internal static class ContainedCommandLine
         if (extension.Equals(".cmd", StringComparison.OrdinalIgnoreCase) || extension.Equals(".bat", StringComparison.OrdinalIgnoreCase))
             return Batch(Path.Combine(System.Environment.SystemDirectory, "cmd.exe"), program, arguments);
         if (raw is null) return MxcCommandLine.Join(program, arguments, windows: true);
-        if (raw.Contains('\0')) throw new MxcException("MxcInvalidCommandLine", "The command line contains a null character.", "process.commandLine");
+        if (raw.Contains('\0'))
+            throw new MxcException("MxcInvalidCommandLine",
+                $"'{program}' was not started: its command line (process.commandLine) has a null character at position {raw.IndexOf('\0')}. " +
+                "Remove it from the arguments.", "process.commandLine");
         return MxcCommandLine.Join(program, Array.Empty<string>(), windows: true) + " " + raw;
     }
 
@@ -70,12 +73,13 @@ internal static class ContainedCommandLine
     /// </summary>
     internal static string Batch(string cmd, string script, IReadOnlyList<string> arguments)
     {
-        Check(script);
+        Check(script, "its path");
         // /s removes exactly the outer pair of quotes; /v:off keeps "!" literal.
         var line = new StringBuilder().Append('"').Append(cmd).Append("\" /d /e:ON /v:OFF /s /c \"\"").Append(script).Append('"');
-        foreach (var argument in arguments)
+        for (var index = 0; index < arguments.Count; index++)
         {
-            Check(argument);
+            var argument = arguments[index];
+            Check(argument, $"argument {index + 1}");
             line.Append(' ');
             // Plain words stay unquoted so that the script sees "run", not "\"run\"". "=", "," and ";" split arguments.
             if (argument.Length > 0 && argument.All(c => char.IsAsciiLetterOrDigit(c) || "-_./\\:@+".Contains(c)))
@@ -89,12 +93,16 @@ internal static class ContainedCommandLine
         }
         return line.Append('"').ToString();
 
-        static void Check(string value)
+        // An argument can be a password or a key, so it is named by its place and never shown.
+        void Check(string value, string what)
         {
-            if (value.IndexOfAny(new[] { '"', '%', '\r', '\n', '\0' }) >= 0)
-                throw new MxcException("MxcUnsafeBatchArgument",
-                    $"'{value}' cannot be passed safely to a batch file: cmd.exe interprets quotes, percent signs, line breaks and NUL.",
-                    "process.commandLine");
+            var at = value.IndexOfAny(new[] { '"', '%', '\r', '\n', '\0' });
+            if (at < 0) return;
+            var found = value[at] switch { '"' => "a double quote", '%' => "a percent sign", '\0' => "a null character", _ => "a line break" };
+            throw new MxcException("MxcUnsafeBatchArgument",
+                $"The batch file '{script}' was not started: {what} contains {found}, which cmd.exe interprets, so it cannot be passed " +
+                "safely (process.commandLine). Remove it, or have the script read the value from a file in a granted folder.",
+                "process.commandLine");
         }
     }
 }

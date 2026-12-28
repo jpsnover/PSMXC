@@ -69,7 +69,9 @@ public sealed class InvokeMxcNativeCommand : MxcDenialVariableCmdlet, IDisposabl
         RejectAbbreviatedSwitches();
         var policyArgument = MxcPolicy ?? GetVariableValue(PolicyVariable);
         if (policyArgument is null || policyArgument is string { Length: 0 })
-            Fail("MxcPolicyRequired", $"Pass -MxcPolicy or set ${PolicyVariable}. A native command is never run uncontained.",
+            Fail("MxcPolicyRequired",
+                $"'{MxcFilePath}' was not run: no MXC policy was given, and a native command is never run uncontained. " +
+                $"Pass -MxcPolicy with a policy or its name, or set ${PolicyVariable}.",
                 ErrorCategory.InvalidArgument, null);
 
         var plan = Prepare(policyArgument!);
@@ -110,7 +112,9 @@ public sealed class InvokeMxcNativeCommand : MxcDenialVariableCmdlet, IDisposabl
         if (_stopping) return;
         _readers!.GetAwaiter().GetResult();
         FailIfLineTooLong();
-        var exitCode = _process!.WaitForExitAsync().GetAwaiter().GetResult();
+        var exitCode = 0;
+        try { exitCode = _process!.WaitForExitAsync().GetAwaiter().GetResult(); }
+        catch (MxcException e) { Fail(e, _policy); }
         _capture?.Collect(_process);
         if (_capture?.Failure is { } failure) WriteError(ToErrorRecord(failure, failure.Policy));
         SessionState.PSVariable.Set("global:LASTEXITCODE", exitCode);
@@ -121,7 +125,9 @@ public sealed class InvokeMxcNativeCommand : MxcDenialVariableCmdlet, IDisposabl
     {
         if (_lineTooLong)
             Fail(new MxcException("MxcOutputTooLarge",
-                $"'{MxcFilePath}' wrote a line longer than {NativeOutput.MaxLineLength} characters, so its container was ended.",
+                $"The output of '{MxcFilePath}' could not be taken: it wrote a line longer than {NativeOutput.MaxLineLength} characters, " +
+                $"so its container was ended (policy '{_policy}'). If the output is binary, pass -AsByteStream; otherwise have the program " +
+                "write it to a file in a folder the policy lets it write.",
                 null, _policy), _policy!);
     }
 
@@ -191,7 +197,8 @@ public sealed class InvokeMxcNativeCommand : MxcDenialVariableCmdlet, IDisposabl
                     bound = parameters.Values.Where(p => p.Name.StartsWith(name, StringComparison.OrdinalIgnoreCase)).ToArray();
                 if (sawCommand && !full && bound.Length == 1)
                     Fail("MxcAmbiguousNativeSwitch",
-                        $"'-{name}' would be taken as -{bound[0].Name} of Invoke-MxcNative. Put -- before the command: Invoke-MxcNative -- {MxcFilePath} -{name}",
+                        $"'{MxcFilePath}' was not run: '-{name}' would be taken as -{bound[0].Name} of Invoke-MxcNative, not as the program's " +
+                        $"own. Put -- before the command: Invoke-MxcNative -- {MxcFilePath} -{name}",
                         ErrorCategory.InvalidArgument, name);
                 skipValue = bound.Length == 1 && bound[0].ParameterType != typeof(SwitchParameter) && parameter.Argument is null;
                 continue;
@@ -299,6 +306,6 @@ public sealed class InvokeMxcNativeCommand : MxcDenialVariableCmdlet, IDisposabl
         if (_process?.StandardInput is not { } input) return;
         _inputClosed = true;
         try { input.Dispose(); }
-        catch (IOException) { }
+        catch (IOException) { /* The command has ended and the pipe is broken: nobody is left to tell that the input is over. */ }
     }
 }

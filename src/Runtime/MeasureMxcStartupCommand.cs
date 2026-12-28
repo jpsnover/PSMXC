@@ -117,7 +117,8 @@ public sealed class MeasureMxcStartupCommand : MxcRuntimeCmdlet
             using var call = session.Invoke(stages, context);
             MxcRecord? record;
             do call.TryRead(out record, -1); while (record!.Kind != MxcRecordKind.Completed);
-            if (record.Data is Exception e) throw e as MxcException ?? new MxcException("MxcMeasureFailed", $"The measured call failed: {e.Message}", null, session.Policy, e);
+            if (record.Data is Exception e) throw e as MxcException ?? new MxcException("MxcMeasureFailed",
+                $"The time of a call could not be measured: Out-Null failed in a container of policy '{session.Policy}': {ContainerFault.Clause(e.Message)}. Run a command there with Invoke-MxcCommand to see whether any works.", null, session.Policy, e);
             if (n >= WarmUp) times.Add(clock.Elapsed.TotalMilliseconds);
         }
         return times;

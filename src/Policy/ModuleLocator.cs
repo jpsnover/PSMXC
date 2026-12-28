@@ -46,8 +46,22 @@ internal static class ModuleLocator
         return result;
     }
 
-    private static MxcException NotFound(string name) =>
-        new("MxcModuleNotFound", $"The module '{name}' was not found (or not at the required version).", "filesystem.readonlyPaths");
+    private static MxcException NotFound(Spec spec) => new("MxcModuleNotFound",
+        $"The module was not added to the policy (filesystem.readonlyPaths): the module '{spec.Name}' was not found (or not at the required version{Wanted(spec)}). " +
+        "Install it where PSModulePath looks (Get-Module -ListAvailable lists what is there), or give the path of its folder or manifest.",
+        "filesystem.readonlyPaths");
+
+    private static string Wanted(Spec spec)
+    {
+        var limits = new[] { (spec.Required, "exactly"), (spec.Minimum, "at least"), (spec.Maximum, "at most") }
+            .Where(x => x.Item1 is not null).Select(x => $"{x.Item2} {x.Item1}").ToList();
+        return limits.Count == 0 ? "" : ": " + string.Join(", ", limits);
+    }
+
+    private static MxcException BadManifest(string problem, Exception? inner = null) => new("MxcManifestInvalid",
+        $"The module was not added to the policy (filesystem.readonlyPaths): {problem}. " +
+        "Correct the manifest so that it is one hashtable of constant values; it is read without being run.",
+        "filesystem.readonlyPaths", inner: inner);
 
     private static bool LooksLikePath(string text) =>
         text.IndexOfAny(new[] { '/', '\\' }) >= 0 || text.StartsWith('.') || text.StartsWith('~')
@@ -61,7 +75,7 @@ internal static class ModuleLocator
             var path = from is null
                 ? sessionState.Path.GetUnresolvedProviderPathFromPSPath(spec.Name)
                 : Path.GetFullPath(spec.Name, from);
-            return FromPath(Path.TrimEndingDirectorySeparator(path)) ?? throw NotFound(spec.Name);
+            return FromPath(Path.TrimEndingDirectorySeparator(path)) ?? throw NotFound(spec);
         }
 
         foreach (var root in (Environment.GetEnvironmentVariable("PSModulePath") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
@@ -84,7 +98,7 @@ internal static class ModuleLocator
                 .OrderByDescending(c => c.Version ?? new Version(0, 0)).Select(c => c.Found).FirstOrDefault();
             if (best is not null) return best;
         }
-        throw NotFound(spec.Name);
+        throw NotFound(spec);
     }
 
     private static Found? FromPath(string path)
@@ -118,7 +132,7 @@ internal static class ModuleLocator
         var table = errors.Length == 0
             && ast.EndBlock?.Statements is [PipelineAst { PipelineElements: [CommandExpressionAst { Expression: HashtableAst h }] }]
             ? h : null;
-        return table ?? throw new MxcException("MxcManifestInvalid", $"'{path}' is not a module manifest.", "filesystem.readonlyPaths");
+        return table ?? throw BadManifest($"'{path}' is not a module manifest");
     }
 
     private static object? Value(string manifest, string key)
@@ -128,9 +142,9 @@ internal static class ModuleLocator
             if (name is not StringConstantExpressionAst s || !s.Value.Equals(key, StringComparison.OrdinalIgnoreCase)) continue;
             var expression = value is PipelineAst { PipelineElements: [CommandExpressionAst c] } ? c.Expression : null;
             try { return (expression ?? throw new InvalidOperationException()).SafeGetValue(); }
-            catch (InvalidOperationException)
+            catch (InvalidOperationException e)
             {
-                throw new MxcException("MxcManifestInvalid", $"'{manifest}': {key} is not a constant, so it cannot be read without running it.", "filesystem.readonlyPaths");
+                throw BadManifest($"'{manifest}': {key} is not a constant, so it cannot be read without running it", e);
             }
         }
         return null;
@@ -152,7 +166,7 @@ internal static class ModuleLocator
                 yield return new Spec(module, Parse(table["ModuleVersion"]), Parse(table["RequiredVersion"]), Parse(table["MaximumVersion"]));
                 continue;
             }
-            throw new MxcException("MxcManifestInvalid", $"'{manifest}': RequiredModules has an entry that is not a name or a module specification.", "filesystem.readonlyPaths");
+            throw BadManifest($"'{manifest}': RequiredModules has an entry that is not a name or a module specification");
         }
     }
 }

@@ -50,7 +50,9 @@ public abstract class MxcBuiltInProxyCommand : PSCmdlet, IDynamicParameters, IDi
     private protected virtual bool Contained => MyInvocation.BoundParameters.ContainsKey(nameof(MxcPolicy));
 
     private CmdletInfo BuiltIn => InvokeCommand.GetCmdlet(Original)
-        ?? throw new InvalidOperationException($"The built-in cmdlet {Original} is not available.");
+        ?? throw new MxcRefusalException("MxcBuiltInUnavailable",
+            $"Nothing was run: the built-in cmdlet {Original}, which this one stands in for, is not in this session. " +
+            $"Import its module: Import-Module {Original.Split('\\')[0]}");
 
     public object GetDynamicParameters()
     {
@@ -109,7 +111,9 @@ public abstract class MxcBuiltInProxyCommand : PSCmdlet, IDynamicParameters, IDi
         if (Contained) RejectWhatCannotBeHonoured();
         if (!MyInvocation.ExpectingInput || _pipeline is null) return;
         if (s_pipelineObject is null)
-            Fail("MxcPipelineInputUnsupported", $"Pipeline input cannot be passed on to {Original} in this PowerShell version.");
+            Fail("MxcPipelineInputUnsupported",
+                $"{MyInvocation.MyCommand.Name} could not take its pipeline input: PowerShell {MxcRefusalException.PowerShellVersion} does " +
+                $"not let it be passed on to {Original}. With -MxcPolicy, use Invoke-MxcCommand or Start-MxcJob, which take it themselves.");
         _pipeline.Process(s_pipelineObject!.GetValue(this));
     }
 
@@ -165,15 +169,17 @@ public abstract class MxcBuiltInProxyCommand : PSCmdlet, IDynamicParameters, IDi
             if (Added.Any(a => a.Name.Equals(bound.Key, StringComparison.OrdinalIgnoreCase))) continue;
             if (bound.Value is SwitchParameter { IsPresent: false }) continue;
             var when = ImpliedPolicy is null ? "with -MxcPolicy" : "while $PSNativeCommandMxcPolicy is set";
-            Fail("MxcUnsupportedParameter", $"-{bound.Key} cannot be used {when}: a contained {MyInvocation.MyCommand.Name} cannot honour it.",
-                bound.Key);
+            Fail("MxcUnsupportedParameter",
+                $"-{bound.Key} cannot be used {when}: a contained {MyInvocation.MyCommand.Name} cannot honour it, so nothing was run. " +
+                $"Remove -{bound.Key}.", bound.Key);
         }
     }
 
     private protected void Require(string name)
     {
         if (!MyInvocation.BoundParameters.ContainsKey(name))
-            Fail("MxcParameterRequired", $"{MyInvocation.MyCommand.Name} -MxcPolicy needs -{name}.", name);
+            Fail("MxcParameterRequired",
+                $"{MyInvocation.MyCommand.Name} was not run: with -MxcPolicy it needs -{name}. Add -{name}.", name);
     }
 
     private protected void Fail(string errorId, string message, object? target = null) => ThrowTerminatingError(
@@ -228,7 +234,8 @@ public sealed class InvokeCommandProxyCommand : MxcBuiltInProxyCommand
         if (!asJob)
         {
             if (MyInvocation.BoundParameters.ContainsKey("JobName"))
-                Fail("MxcUnsupportedParameter", "-JobName needs -AsJob.", "JobName");
+                Fail("MxcUnsupportedParameter",
+                    "Invoke-Command was not run: -JobName names a job, and only -AsJob makes one. Add -AsJob, or remove -JobName.", "JobName");
             Forward(Mxc<InvokeMxcCommandCommand>("Invoke-MxcCommand"), ContainedParameters("HideComputerName", "AsJob"));
             return;
         }
@@ -291,7 +298,9 @@ public sealed class NewMxcPSSessionCommand : MxcRemotingCmdlet
     protected override void EndProcessing()
     {
         if (Name is { Length: > 1 })
-            Fail("MxcUnsupportedParameter", "New-PSSession -MxcPolicy makes one session, so it takes one -Name.",
+            Fail("MxcUnsupportedParameter",
+                $"No session was made: New-PSSession -MxcPolicy makes one session, so it takes one -Name, not {Name.Length} " +
+                $"('{string.Join("', '", Name)}'). Call it once for each name.",
                 ErrorCategory.InvalidArgument, "Name");
         var plan = Prepare(MxcPolicy);
         var contained = OpenContained("Session", plan, CreateDenialCapture(plan.Policy),

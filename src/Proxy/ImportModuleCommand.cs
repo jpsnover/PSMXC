@@ -161,7 +161,7 @@ public sealed class ImportModuleCommand : ProxyCmdletBase, IDynamicParameters
         var plans = new List<(object, ImportPlan)>();
         ImportPlan Named(string name, Version? minimum, Version? maximum, Version? required, Guid? guid) => decision is not null
             ? decision.ForName(name, minimum, maximum, required, guid)
-            : new(true, ImportDecision.Choose(name, SessionState, minimum, maximum, required, guid) ?? throw new MxcException("MxcModuleNotFound", $"No module '{name}' that fits was found. Check the name, the version and PSModulePath."));
+            : new(true, ImportDecision.Choose(name, SessionState, minimum, maximum, required, guid) ?? throw ImportDecision.NotFound(name, minimum, maximum, required, guid));
 
         switch (ParameterSetName)
         {
@@ -173,7 +173,7 @@ public sealed class ImportModuleCommand : ProxyCmdletBase, IDynamicParameters
                 foreach (var a in Assembly!)
                 {
                     if (a is { IsDynamic: false, Location.Length: > 0 } && decision!.ForFile(a.Location).Contained)
-                        throw new MxcException("MxcUnsupportedParameter", $"{a.GetName().Name} must be contained, which -Assembly can't do: the assembly is loaded in this process.", nameof(Assembly));
+                        throw new MxcException("MxcUnsupportedParameter", $"{a.GetName().Name} must be contained, which -Assembly can't do: the assembly is loaded in this process. Import {a.Location} with -Name instead, which runs it in a container.", nameof(Assembly));
                     plans.Add((a, new(false, null)));
                 }
                 break;
@@ -184,7 +184,7 @@ public sealed class ImportModuleCommand : ProxyCmdletBase, IDynamicParameters
                     if (MxcProxyModules.Find(m) is not null) { plans.Add((m, new(false, null))); continue; }
                     if (FileOf(m) is not { } file)
                     {
-                        if (asked) throw new MxcException("MxcUnsupportedParameter", $"{m.Name} can't be contained: it has no file that a container could load.", nameof(ModuleInfo));
+                        if (asked) throw new MxcException("MxcUnsupportedParameter", $"{m.Name} can't be contained: it has no file that a container could load (its path is {Names.Show(m.Path)}). Save it as a .psm1 file and import that.", nameof(ModuleInfo));
                         plans.Add((m, new(false, null)));
                     }
                     else plans.Add((m, asked ? new(true, file) : decision!.ForFile(file)));
@@ -208,19 +208,19 @@ public sealed class ImportModuleCommand : ProxyCmdletBase, IDynamicParameters
     /// <summary>The engine's rule: a star stands for the highest number.</summary>
     private static Version? Maximum(string? version) => version is null ? null
         : Version.TryParse(version.EndsWith('*') ? version[..^1] + "999999999" : version, out var v) ? v
-        : throw new MxcException("MxcUnsupportedVersion", $"MaximumVersion '{version}' is not a version.", nameof(MaximumVersion));
+        : throw new MxcException("MxcUnsupportedVersion", $"Nothing was imported: MaximumVersion '{version}' is not a version. Give one such as 2.1, or 2.* for the highest that starts with 2.", nameof(MaximumVersion));
 
     private void RefuseUnsupported()
     {
         var bound = MyInvocation.BoundParameters;
         if (MxcSession is not null && MxcPolicy is not null)
-            throw new MxcException("MxcUnsupportedParameter", "-MxcPolicy and -MxcSession can't be used together: a session has its own policy.", nameof(MxcPolicy));
+            throw new MxcException("MxcUnsupportedParameter", "-MxcPolicy and -MxcSession can't be used together, so nothing was imported: a session has its own policy. Leave one of them out.", nameof(MxcPolicy));
         foreach (var name in bound.Keys)
         {
             if (s_containment.Contains(name) || s_shared.Contains(name) || s_selection.Contains(name) || s_common.Contains(name)) continue;
             // -Switch:$false asks for nothing.
             if (bound[name] is SwitchParameter { IsPresent: false }) continue;
-            throw new MxcException("MxcUnsupportedParameter", $"-{name} can't be used for a module that is contained, so nothing was imported.", name);
+            throw new MxcException("MxcUnsupportedParameter", $"-{name} can't be used for a module that is contained, so nothing was imported. Leave it out; Get-Command Import-MxcModule -Syntax lists what a contained import takes.", name);
         }
     }
 

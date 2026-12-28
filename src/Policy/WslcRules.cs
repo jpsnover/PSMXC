@@ -125,7 +125,11 @@ internal static class WslcRules
                 // A folder set to tell case apart may hold both 'a' and 'A'.
                 if (!found.Contains(name, StringComparer.Ordinal) && found is [{ } only]) name = only;
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // The name stays as written. Every rule and folder is spelled by this same walk and compared with case,
+                // so one that cannot be listed is at worst refused.
+            }
             current = Path.Combine(current, name);
         }
         return current;

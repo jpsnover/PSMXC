@@ -48,7 +48,8 @@ internal static class PolicyMerge
         // 'process' is an intent; a process backend is a more exact way to say it.
         if (a == "process" && b is "processcontainer" or "bubblewrap" or "seatbelt") return b;
         if (b == "process" && a is "processcontainer" or "bubblewrap" or "seatbelt") return a;
-        throw PolicyValidator.Invalid("containment", $"'{a}' and '{b}' cannot be merged", left, "MxcMergeConflict");
+        throw PolicyValidator.Invalid("containment", $"'{a}' and '{b}' cannot be merged", left, "MxcMergeConflict",
+            "Merge policies with the same containment, or one of 'process' with one that names a process backend.", NotMerged);
     }
 
     private static MxcClipboard Clipboard(MxcClipboard a, MxcClipboard b, bool intersect)
@@ -353,5 +354,8 @@ internal static class PolicyMerge
     private static bool Same(JsonNode? a, JsonNode? b) => JsonNode.DeepEquals(a, b);
 
     private static MxcException Conflict(string field) =>
-        PolicyValidator.Invalid(field, "differs between the policies and has no safe combination", errorId: "MxcMergeConflict");
+        PolicyValidator.Invalid(field, "differs between the policies and has no safe combination", errorId: "MxcMergeConflict",
+            next: $"Make {field} the same in both policies, or leave it out of one.", goal: NotMerged);
+
+    private const string NotMerged = "The MXC policies were not merged";
 }

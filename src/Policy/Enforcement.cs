@@ -155,7 +155,8 @@ internal static class Enforcement
 
     private static void ProbeGaps(MxcPolicy policy, Action<string, string> gap)
     {
-        if (Executor.Probe() is not { ValueKind: JsonValueKind.Object } probe || !probe.TryGetProperty("probes", out var probes)) return;
+        // A probe that failed is warned about in Warnings.
+        if (Executor.Probe(out _) is not { ValueKind: JsonValueKind.Object } probe || !probe.TryGetProperty("probes", out var probes)) return;
         bool Lacks(string name) => probes.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.False;
         if (policy.DeniedPaths.Count > 0 && Lacks("baseContainerSupportsDenyPaths"))
             gap("filesystem.deniedPaths", "this Windows build cannot deny paths");
@@ -212,6 +213,13 @@ internal static class Enforcement
             foreach (var grant in policy.ReadOnlyPaths.Concat(policy.ReadWritePaths))
                 if (!grant.StartsWith(@"\\", StringComparison.Ordinal) && !Path.Exists(grant))
                     warnings.Add($"'{grant}' does not exist: a WSL container makes a folder of that name on this machine.");
+
+        if (OperatingSystem.IsWindows() && backend == Backends.ProcessContainer && (policy.DeniedPaths.Count > 0 || policy.HostLoopbackAllow))
+        {
+            Executor.Probe(out var unprobed);
+            if (unprobed is not null)
+                warnings.Add($"Whether this Windows build can deny paths and allow host loopback was not checked: {unprobed}. The launch itself still refuses what it cannot do.");
+        }
 
         warnings.AddRange(HostFolders.RenameWarnings(policy, rules));
         // The same view of the rules as the launch takes.

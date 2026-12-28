@@ -97,7 +97,7 @@ internal sealed partial class Server
 
     internal void Receive(PSObject? item)
     {
-        if (!_framing.Feed(item, out var message)) throw new FormatException("The host sent something that is not a message.");
+        if (!_framing.Feed(item, out var message)) throw new FormatException($"The contained server cannot go on: the host sent an object of type '{(item is null ? "null" : item.BaseObject.GetType().Name)}' that belongs to no message. Start only one Start-MxcServer, and send to it only through a session.");
         if (message is null) return;
         lock (_gate) { _incoming.Enqueue(message); Monitor.PulseAll(_gate); }
     }
@@ -112,7 +112,7 @@ internal sealed partial class Server
             {
                 while (_outgoing.Count == 0)
                 {
-                    if (_fatal is not null) throw new InvalidOperationException($"The contained server failed: {_fatal.Message}", _fatal);
+                    if (_fatal is not null) throw new InvalidOperationException($"The thread that runs the modules of the contained server ended with {_fatal.GetType().Name}: {_fatal.Message}", _fatal);
                     if (_detached || (_waiting && _incoming.Count == 0)) return;
                     Monitor.Wait(_gate);
                 }
@@ -174,7 +174,7 @@ internal sealed partial class Server
                     {
                         _loop = null;
                         // The loop ends only by being stopped.
-                        if (!_detached) throw new InvalidOperationException(ended?.Message ?? "the module thread ended", ended);
+                        if (!_detached) throw new InvalidOperationException(ended?.Message ?? "its loop returned, which it does only when it is stopped", ended);
                     }
                 }
                 foreach (var o in _operations) { o.Busy = false; o.DisposeStages(); }
@@ -289,7 +289,7 @@ internal sealed partial class Server
                 break;
             case "stop": if (target is not null) target.Stopping = true; break;
             case "reply": _replies[m.Number("n")] = m; break;
-            default: throw new FormatException($"unknown message '{m.Kind}'");
+            default: throw new FormatException($"the contained server does not know the host's message '{m.Kind}'");
         }
     }
 
@@ -393,7 +393,7 @@ internal sealed partial class Server
         {
             if (k <= o.EndedThrough) continue;
             try { Run(o, k, static s => s.End()); }
-            catch (PipelineStoppedException) when (o.Failure is null && !o.Stopping && !_detached && o.EndedThrough >= k) { }
+            catch (PipelineStoppedException) when (o.Failure is null && !o.Stopping && !_detached && o.EndedThrough >= k) { /* A later command wanted no more, as with Select-Object -First. */ }
         }
     }
 
@@ -522,7 +522,8 @@ internal sealed partial class Server
         // throw and -ErrorAction Stop end the caller's script; everything else ends only the statement.
         var statementOnly = e is not (ActionPreferenceStopException or RuntimeException { WasThrownFromThrowStatement: true });
         o.DisposeStages();
-        try { SendEvents(o); } catch (PipelineStoppedException) when (!_detached) { }
+        try { SendEvents(o); }
+        catch (PipelineStoppedException) when (!_detached) { /* The caller stopped it. The failure that ended the command still goes out below. */ }
         Send(new JsonObject { ["k"] = "fail", ["i"] = o.Id, ["s"] = o.FailedStage, ["so"] = statementOnly });
         o.Failed = true;
         Post(new Outgoing { Error = record }, wait: true);

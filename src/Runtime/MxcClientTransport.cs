@@ -54,7 +54,7 @@ internal sealed class MxcClientTransport : ClientSessionTransportManagerBase
             }
         }
         catch (MxcException e) { _server.Violation = e; }
-        catch (Exception) { } // This thread has no caller: an error that got away would end the user's PowerShell.
+        catch (Exception) { /* This thread has no caller: an error that got away would end the user's PowerShell. What follows reports the end. */ }
 
         // The container is gone before the engine hears about it.
         var reason = _closing ? null : _server.DescribeExit();
@@ -107,7 +107,7 @@ internal sealed class MxcClientTransport : ClientSessionTransportManagerBase
         }
 
         public override Encoding Encoding => Encoding.UTF8;
-        public override void Write(char value) => throw new NotSupportedException();
+        public override void Write(char value) => throw new NotSupportedException("LineWriter.Write takes no single characters, because it sends whole lines. Call WriteLine.");
         public override void WriteLine(string? value)
         {
             var expected = Answer(value ?? "");
@@ -120,7 +120,8 @@ internal sealed class MxcClientTransport : ClientSessionTransportManagerBase
                 }
                 if (expected is not null) _unanswered.Add(expected);
             }
-            try { _lines.Add(value + "\n"); } catch (InvalidOperationException) { }
+            try { _lines.Add(value + "\n"); }
+            catch (InvalidOperationException) { /* Closed meanwhile, so nobody reads it. */ }
         }
 
         /// <summary>The packet that answers a close or a stop, as the engine's own server writes it; null for other packets.</summary>
@@ -165,13 +166,15 @@ internal sealed class MxcClientTransport : ClientSessionTransportManagerBase
             catch (Exception)
             {
                 // The MXC SDK has error types of its own. A server that cannot be written to is of no use; the reader reports its end.
-                try { _failed(); } catch (Exception) { }
+                try { _failed(); }
+                catch (Exception) { /* This thread has no caller either. A container that could not be ended is still in Get-MxcContainer. */ }
             }
         }
 
         protected override void Dispose(bool disposing)
         {
-            try { _lines.CompleteAdding(); } catch (ObjectDisposedException) { }
+            try { _lines.CompleteAdding(); }
+            catch (ObjectDisposedException) { /* Disposed before. */ }
             base.Dispose(disposing);
         }
     }
