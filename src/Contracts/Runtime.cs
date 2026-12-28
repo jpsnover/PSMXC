@@ -67,6 +67,8 @@ public interface IMxcProcess : IDisposable
     void Kill();
     /// <summary>Denials recorded by the run, available after exit when DenialsPath was set.</summary>
     IReadOnlyList<MxcDenial> GetDenials();
+    /// <summary>What the user should be told about how the run ended, available after exit.</summary>
+    IReadOnlyList<string> Warnings => Array.Empty<string>();
 }
 
 public sealed class MxcSessionOptions

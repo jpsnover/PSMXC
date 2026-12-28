@@ -38,6 +38,9 @@ public sealed class MxcProcessHandle
         return _capture?.Denials ?? (IReadOnlyList<MxcDenial>)Array.Empty<MxcDenial>();
     }
 
+    /// <summary>What to know about how the run ended, such as links that were removed. Filled once it has ended.</summary>
+    public IReadOnlyList<string> Warnings => _process.Warnings;
+
     public void WaitForExit() => _completion.GetAwaiter().GetResult();
     public bool WaitForExit(int milliseconds) => Task.WaitAny(new Task[] { _completion }, milliseconds) == 0;
 
@@ -203,6 +206,7 @@ public sealed class StartMxcProcessCommand : MxcDenialVariableCmdlet
                     "-RedirectStandardError can be written and that their disk has room."),
             });
         }
+        foreach (var warning in process.Warnings) WriteWarning(MxcTerminalText.Output(warning));
         if (capture?.Failure is { } failure) WriteError(ToErrorRecord(failure, plan.Policy));
         if (!AsNativeProgram) return;
         Host.NotifyEndApplication();

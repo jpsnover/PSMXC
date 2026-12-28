@@ -609,6 +609,15 @@ Found by Policy while building t/8:
   compiled control-channel label, not the manifest name. The one functional consequence is the module-qualified lookup
   in `Proxy/AutoLoading.cs`, which must name `psmxc\Install-PSResource`; tests that assert the module name were updated
   to `psmxc`. License is MIT (top-level `LICENSE`), with `ProjectUri`/`LicenseUri` pointing at the GitHub repo.
+- **D61 Links a Linux guest leaves are removed when it ends.** Tried on x64 with MXC 1.3.0: a `microvm` or `wslc` guest
+  with a read-write grant can make a symbolic link there with any target. On the host it is a reparse point of WSL's kind
+  (`0xA000001D`): Windows programs don't follow it, WSL does, and read a file that was never granted. A process container
+  could not make a link. `Runtime/GuestLinks` lists these links in the writable grants before the launch, and after the
+  end deletes each new or changed one that is absolute or climbs out of its grant, with a warning. Relative links that
+  stay inside are kept (`..` only before the first name), so `node_modules/.bin` works. Limits: nothing is protected
+  while the container runs or if PowerShell ends first; a session's container is cleared when it ends and nothing shows
+  the warnings; each launch reads the writable folders twice. Not covered: links on Linux and macOS backends, which were
+  not tried.
 - **D27 No ReadyToRun builds in phase 0.** They would make the assemblies platform-specific. Revisit with measurements
   when packaging. x64 timings are now under "Verified on x64"; no ReadyToRun build was measured, so this stands.
 

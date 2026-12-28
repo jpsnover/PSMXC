@@ -18,7 +18,7 @@ Describe 'A microVM with one folder to write and one to read (Windows x64 with a
         Set-Content (Join-Path $keep s.txt) "KEPT-$id"
         Push-Location $work
         $policy = New-MxcPolicy -Containment MicroVm | Add-MxcFileRule -ReadWrite $work -ReadOnly $read
-        function Invoke-Shell([string] $Script, $With = $policy) { @(Invoke-MxcNative -MxcPolicy $With -- sh -c $Script 2>$null) -join "`n" }
+        function Invoke-Shell([string] $Script, $With = $policy) { @(Invoke-MxcNative -MxcPolicy $With -WarningAction SilentlyContinue -- sh -c $Script 2>$null) -join "`n" }
     }
     AfterAll {
         Pop-Location
@@ -47,6 +47,16 @@ Describe 'A microVM with one folder to write and one to read (Windows x64 with a
         $out = Invoke-Shell 'cat ../secret.txt; ln -s "$(pwd)/../secret.txt" /tmp/l; cat /tmp/l; echo done'
         $out | Should -Not -BeLike '*TOPSECRET*'
         $out | Should -BeLike '*done*'
+    }
+    It 'leaves no link that leads out of the writable grant, and keeps one that stays in it' {
+        $out = Invoke-Shell 'mkdir -p sub; ln -s ../../secret.txt sub/out; ln -s ../secret.txt up; ln -s /etc/hostname abs; ln -s sub/../../secret.txt trick; ln -s ../made.txt sub/in; echo done'
+        $out | Should -Be 'done'
+        'sub/out', 'up', 'abs', 'trick' | ForEach-Object { Join-Path $work $_ | Should -Not -Exist }
+        @(Get-ChildItem (Join-Path $work sub) -Force).Name | Should -Be 'in'
+    }
+    It 'warns about each link it removes, naming it' {
+        $null = Invoke-MxcNative -MxcPolicy $policy -WarningVariable warned -WarningAction SilentlyContinue -- ln -s ../secret.txt named
+        "$warned" | Should -BeLike "*Removed the link '*named' -> '../secret.txt'*"
     }
     It 'does not write a read-only grant or above its grants' {
         Invoke-Shell 'echo bad > ../Read/bad.txt; echo bad > ../bad.txt; echo done' | Should -Be 'done'

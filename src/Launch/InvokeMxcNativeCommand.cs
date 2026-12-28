@@ -115,6 +115,7 @@ public sealed class InvokeMxcNativeCommand : MxcDenialVariableCmdlet, IDisposabl
         var exitCode = 0;
         try { exitCode = _process!.WaitForExitAsync().GetAwaiter().GetResult(); }
         catch (MxcException e) { Fail(e, _policy); }
+        foreach (var warning in _process!.Warnings) WriteWarning(MxcTerminalText.Output(warning));
         _capture?.Collect(_process);
         if (_capture?.Failure is { } failure) WriteError(ToErrorRecord(failure, failure.Policy));
         SessionState.PSVariable.Set("global:LASTEXITCODE", exitCode);

@@ -227,6 +227,10 @@ The boundary is enforced by the operating system through MXC, and each backend h
 
 **Not guaranteed**
 
+- A microVM or WSL container that may write a folder can leave links there. When it ends, the module removes new links
+  that lead outside the folder, and warns. While it runs, or if PowerShell is closed first, don't follow what is in that
+  folder from WSL. Links made on Linux and macOS have not been looked at.
+
 - `$PSNativeCommandMxcPolicy` is a convenience. If other code in your session replaces PowerShell's command lookup
   hook, a native command can run **uncontained** with no error. Use `Invoke-MxcNative` or `Start-MxcProcess` when
   containment must hold.

@@ -88,7 +88,10 @@ internal sealed partial class MxcLauncher : IMxcLauncher
 
         try
         {
+            // Before the launch: what links are there already.
+            var links = GuestLinks.Watch(policy);
             var handle = ComThread.Run(() => start(json, service));
+            if (links is not null) handle = new LinkGuardedProcess(handle, links);
             ContainerList.Add(handle, request);
             AuditLog.Write(request, service, handle.Id);
             return handle;

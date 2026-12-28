@@ -113,6 +113,13 @@ echo "FINISHED=yes"
         $closed.HOSTS, $closed.WINDOWS, $closed.SECRET, $closed.ABOVE, $closed.LINK | Where-Object { $_ } | Should -BeNullOrEmpty
         "$($closed.Values)" | Should -Not -Match 'TOPSECRET'
     }
+    It 'leaves no link that leads out of the writable grant, warns of each, and keeps one that stays in it' {
+        Invoke-MxcNative -MxcPolicy $policy /bin/sh -c 'ln -s ../../secret.txt Sub/out; ln -s ../in.txt Sub/in' -WarningVariable warned -WarningAction SilentlyContinue
+        Join-Path $work 'Sub/out' | Should -Not -Exist
+        @(Get-ChildItem (Join-Path $work Sub) -Force).Name | Should -Be 'in'
+        "$warned" | Should -BeLike "*Removed the link '*out' -> '../../secret.txt'*"
+        Get-Content $secret | Should -Be "TOPSECRET-$id"
+    }
     It 'writes nothing on this computer outside the read-write grant, not even with a Windows program' {
         $diskAfter | Should -Be @('Read\in.txt', 'secret.txt', 'Work\in.txt', 'Work\made.txt', 'Work\probe.sh', 'Work\tool.exe' | Sort-Object)
         Join-Path $env:SystemRoot "Temp\sec22-$id.txt" | Should -Not -Exist
