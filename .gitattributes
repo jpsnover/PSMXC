@@ -2,3 +2,5 @@
 # Run by bash in WSL, which can't read CRLF.
 *.sh text eol=lf
 *.png binary
+# Tests write shell scripts from here-strings, and bash rejects CRLF, whatever core.autocrlf says.
+*.ps1 text eol=lf

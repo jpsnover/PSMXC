@@ -2,6 +2,59 @@
 
 Status: foundation in place. The spec is the requirement; this file records verified facts, decisions and seams.
 
+## Verified on x64 (Windows 11 build 26200, Intel Core Ultra X7 358H, MXC SDK 1.3.0, 2026-12-28)
+
+The plan is `x64-verification.md`. This machine differs from the ARM64 one in Windows build (26200, not 28000) as well
+as in architecture, so a difference below is not known to come from the CPU.
+
+- **Suite:** Windows 3279 passed, 0 failed, 165 skipped. Linux (WSL 3.0.5, Ubuntu 26.04.1, bubblewrap) 3182 passed,
+  1 failed, 255 skipped. Perf files 15/15 on each. These runs were made before the wslc images were pulled, so the
+  wslc real-container tests skipped; run again afterwards on Windows, the nine wslc files gave 214 passed, 0 failed,
+  24 skipped, all of them not-Windows cases.
+- **The one failure was the checkout, not x64:** `src/Runtime/tests/Interrupt.Tests.ps1` writes a bash script from a
+  here-string. With `core.autocrlf=true` the test file was checked out with CRLF and bash got the `\r`. Fixed by
+  `*.ps1 text eol=lf` in `.gitattributes`; a clone made before that keeps CRLF until the files are checked out again.
+  The full suite run again, wslc images present: Windows 3317 passed, 0 failed, 127 skipped; Linux 3183 passed,
+  0 failed, 255 skipped; perf 15/15 on each.
+- **`wxc-exec --probe` (x64):** `tier: base-container`, `needsDaclAugmentation: false`, no warnings;
+  `baseContainerApiPresent`, `nativeCaptureAvailable`, `baseContainerSupportsDenyPaths`,
+  `baseContainerSupportsEnumeratePaths`, `baseContainerSupportsIngressHostLoopbackAllow`,
+  `baseContainerSupportsIdentitylessLoopbackProxy`, `isolationSessionAvailable`, **`hyperlightAvailable`** and all ten
+  `uiCapabilities` true; `guardedCaptureAvailable`, `bfscfgPresent`, `bfsCompiledIn` false.
+- **Hyperlight is reported available here.** Nothing was set up or run with it. It is a different backend from
+  `microvm`. The fail-closed handling (t/100) is unchanged.
+- **`microvm` works here, tried by hand** (feasibility only; the module still refuses it, and whether to reopen t/97 is
+  the human's). Experimental, `1.1.0-alpha`, Windows x64 with Windows Hypervisor Platform (already enabled here). It
+  needs the npm package `@microsoft/mxc-sdk-nvx-runtime-win32-x64` 1.3.0, whose directory the SDK registers with
+  `mxc_register_runtime_directory`; tried through the Node SDK only, not from .NET or `wxc-exec`.
+  - An Azure Linux guest (kernel 6.18), root, 1 CPU, about 236 MB. First run 17.7 s (image and templates), then
+    0.2 to 0.4 s. Exit code, stderr and timeout work.
+  - Grants appear under `/mnt/<drive>/...` (virtiofs, `ro` or `rw`). A file outside them was not found. A denied
+    folder under a grant could not be read by other case, a trailing dot, `::$INDEX_ALLOCATION` or a symlink made in
+    the guest, and a host junction out of the grant was not followed.
+  - Refused: a read-only rule inside a read-write grant (also with another case), a grant on a missing path, a `ui`
+    section, a host-style `cwd`, `env` without `inheritDefaultEnv`, and `protocol` on a network rule.
+  - Network: with no rule or egress deny there is only loopback; egress allow adds a NIC; a CIDR allow and a CIDR deny
+    held for TCP 80 and 443. Ports, IPv6, UDP, DNS, ingress and host loopback were not tried.
+  - No `pwsh` was run in it, so nothing is known about sessions or contained modules there.
+- **Executor choice:** with no `MXC_EXEC_PATH` and both executors in `bin/<arch>/` beside a copy of the module, it took
+  `bin/x64/wxc-exec.exe`. The staged module has no `bin` folder.
+- **wslc:** the plain `powershell:7.5-azurelinux-3.0` tag pulls and is what `-ForPowerShell` selects. Confinement,
+  create-and-run, sessions, `Invoke-MxcCommand`, jobs and remoting pass in real containers; no WSL distro was left.
+  Tried by hand, with no automated test: a `debian:bookworm-slim` create-and-run; `imageTarPath` into an empty store
+  with egress denied (the same request without the tar was refused); `-Gpu` adds `/dev/dxg` and `/usr/lib/wsl/lib`,
+  which are absent without it (no GPU computation was run); and with ingress and egress denied, a TCP port mapping
+  carried a line each way between host and container.
+- **Perf, two runs** (other processes were running on the machine):
+  - Process container: cold start 356 to 444 ms, from the warm pool 26 ms; empty call median 0.84 to 1.59 ms; first
+    call with a warm pool, module import included, about 200 ms.
+  - Bubblewrap: cold start 202 to 233 ms, from the warm pool 17 to 19 ms; empty call median 1.10 to 1.25 ms.
+  - Cached import, 100 functions: Windows 4.7 to 4.8 ms over the script module (ratio 1.61 to 1.67), Linux 1.7 to 1.8 ms
+    (ratio 2.34 to 2.37). At 500 functions: Windows ratio 1.39 to 1.41, Linux 1.16 to 1.24.
+  - PRF-05 median, fused and unfused: Windows 13.5 / 28.9 and 18.7 / 21.4 ms, Linux 9.5 / 17.2 and 7.3 / 12.7 ms.
+  - The Windows import overhead is inside the 6 ms test limit but above the ARM64 figures in D26. The cause is not known.
+- **macOS is still untested.**
+
 ## Verified on this machine (Windows 11 26H1 28000.3784, ARM64, MXC SDK 1.3.0, 2026-12-27)
 
 - `wxc-exec --probe` reports native process containers, deny paths, denial capture and isolation sessions.
@@ -436,7 +489,8 @@ Found by Policy while building t/8:
   `isolationSessionAvailable: true` and activates (5 of 5); the x64 executor reports `false` and fails to activate
   (HRESULT 0x800700c1, 5 of 5). The module picks the executor for the machine's architecture, so they agree here. From
   reasoning, not tested: an x64 `MXC_EXEC_PATH` override, or an emulated x64 PowerShell, could make `Get-MxcBackend`
-  disagree with what a launch can actually do. **Latent fault (t/98, not fixed):** the request layers the host's
+  disagree with what a launch can actually do. (The x64 result above is the x64 executor run on the ARM64 machine. On a
+  native x64 machine the same executor reports `true`, and the session-container tests pass: see "Verified on x64".) **Latent fault (t/98, not fixed):** the request layers the host's
   `LOCALAPPDATA` over the session user's own; harmless today because no cmdlet produces a runnable isolation_session
   launch, to fix if one ever does.
 - **D58 The WSL container backend (wslc) works and enforces, verified on real MXC 1.3.0** (t/96; coordinator
@@ -502,7 +556,8 @@ Found by Policy while building t/8:
     MXC reads wslc JSON with no `ui` as UI-disabled, an **exported** wslc policy carries a `ui` section (which
     `wxc-exec` refuses) and the module strips it at launch; a raw no-`ui` policy needs `-AllowUnenforced`. Port mappings
     are accepted even with ingress `deny` (asked for by name). Not tested: GPU, traffic through a port mapping,
-    `imageTarPath` loading, any image but alpine.
+    `imageTarPath` loading, any image but alpine. (These four were later tried by hand on x64, as far as "Verified on x64"
+    says.)
   - **Session lifecycle (t/103/t/107/t/108) operational facts (Windows ARM64):** the state-aware lifecycle
     (provision/start/exec/stop/deprovision) starts a container in ~0.3 s versus ~3 s for create-and-run, and
     `wslc.exe kill` ends one in ~0.2 s versus ~60 s for an MXC-mediated kill. A wslc container **outlives a host-process
@@ -524,7 +579,7 @@ Found by Policy while building t/8:
     path outside the file system — carry the policy as `TargetObject` and name the field (`process.cwd`,
     `process.commandLine`, or the parameter); ErrorIds and categories are unchanged.
 - **D27 No ReadyToRun builds in phase 0.** They would make the assemblies platform-specific. Revisit with measurements
-  when packaging.
+  when packaging. x64 timings are now under "Verified on x64"; no ReadyToRun build was measured, so this stands.
 
 ## Seams
 
