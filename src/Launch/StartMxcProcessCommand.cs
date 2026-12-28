@@ -314,7 +314,7 @@ public sealed class StartMxcProcessCommand : MxcDenialVariableCmdlet
     private string? RedirectPath(string? path, string parameterName, Policy policy)
     {
         if (path is null) return null;
-        var full = ResolveFilePath(path, parameterName);
+        var full = ResolveFilePath(path, parameterName, policy);
         for (var current = full; current is not null; current = Path.GetDirectoryName(current))
         {
             var parent = Path.GetDirectoryName(current);

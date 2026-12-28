@@ -80,12 +80,13 @@ public abstract class MxcLaunchCmdlet : PSCmdlet
         else
         {
             if (WslcLaunch.Applies(policy) && WslcLaunch.IsContainerPath(WorkingDirectory)) RefuseDirectory(WorkingDirectory, policy);
-            path = ResolveFilePath(WorkingDirectory, "WorkingDirectory");
+            path = ResolveFilePath(WorkingDirectory, "WorkingDirectory", policy);
         }
         // Before anything asks about it: a share whose server does not answer would be waited for.
         if (WslcLaunch.Applies(policy) && !WslcLaunch.IsOnDrive(path)) RefuseDirectory(path, policy);
         if (!Directory.Exists(path))
-            Fail("MxcWorkingDirectoryNotFound", $"The working directory '{path}' does not exist.", ErrorCategory.ObjectNotFound, path);
+            Fail("MxcWorkingDirectoryNotFound", $"The working directory '{path}' (process.cwd) does not exist.",
+                ErrorCategory.ObjectNotFound, policy);
         if (!PolicyService.IsPathGranted(policy, path, write: false))
             Fail("MxcWorkingDirectoryNotGranted",
                 $"The policy '{policy}' grants no access to '{path}' (filesystem.readonlyPaths, readwritePaths, deniedPaths). " +
@@ -100,11 +101,11 @@ public abstract class MxcLaunchCmdlet : PSCmdlet
         "that the policy grants, such as C:\\work; the container sees it under /mnt/<drive>.", "process.cwd", policy), policy);
 
     /// <summary>A full file-system path for a PowerShell path, which need not exist.</summary>
-    private protected string ResolveFilePath(string path, string parameterName)
+    private protected string ResolveFilePath(string path, string parameterName, Policy policy)
     {
         var full = SessionState.Path.GetUnresolvedProviderPathFromPSPath(path, out ProviderInfo provider, out _);
         if (provider.ImplementingType != typeof(Microsoft.PowerShell.Commands.FileSystemProvider))
-            Fail("MxcNotAFileSystemPath", $"-{parameterName} '{path}' is not a file-system path.", ErrorCategory.InvalidArgument, path);
+            Fail("MxcNotAFileSystemPath", $"-{parameterName} '{path}' is not a file-system path.", ErrorCategory.InvalidArgument, policy);
         return Path.GetFullPath(full);
     }
 
@@ -168,11 +169,12 @@ public abstract class MxcLaunchCmdlet : PSCmdlet
         }
         else if (!bare)
         {
-            var full = ResolveFilePath(filePath, "FilePath");
+            var full = ResolveFilePath(filePath, "FilePath", policy);
             if (File.Exists(full) && IsExecutable(full)) found = full;
         }
         if (found is null)
-            Fail("MxcCommandNotFound", $"'{filePath}' is not an executable file that can be found.", ErrorCategory.ObjectNotFound, filePath);
+            Fail("MxcCommandNotFound", $"'{filePath}' (process.commandLine) is not an executable file that can be found.",
+                ErrorCategory.ObjectNotFound, policy);
         if (Path.GetFileNameWithoutExtension(found!).Equals("pwsh", PathComparison)) RequireUiForPwsh(policy);
         return found!;
     }

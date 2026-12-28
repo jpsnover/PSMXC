@@ -109,13 +109,15 @@ Describe 'Start-MxcProcess' {
         $mxc.Launcher.Requests.Count | Should -Be ($started + 1)
     }
 
-    It 'fails for a working directory that is <Name>' -ForEach @(
-        @{ Name = 'ungranted'; Directory = { $TestDrive }; Id = 'MxcWorkingDirectoryNotGranted' }
-        @{ Name = 'missing'; Directory = { "$work/nope" }; Id = 'MxcWorkingDirectoryNotFound' }
-        @{ Name = 'not in the file system'; Directory = { 'Env:' }; Id = 'MxcNotAFileSystemPath' }
+    It 'fails for a working directory that is <Name>, naming the policy' -ForEach @(
+        @{ Name = 'ungranted'; Directory = { $TestDrive }; Id = 'MxcWorkingDirectoryNotGranted'; Field = 'filesystem.' }
+        @{ Name = 'missing'; Directory = { "$work/nope" }; Id = 'MxcWorkingDirectoryNotFound'; Field = 'process.cwd' }
+        @{ Name = 'not in the file system'; Directory = { 'Env:' }; Id = 'MxcNotAFileSystemPath'; Field = '-WorkingDirectory' }
     ) {
         $e = Get-TerminatingError { Start-MxcProcess pwsh -MxcPolicy $policy -WorkingDirectory (& $Directory) }
         $e.FullyQualifiedErrorId | Should -BeLike "$Id,*"
+        $e.TargetObject.Name | Should -Be 'TestPolicy'
+        $e.Exception.Message | Should -Match ([regex]::Escape($Field))
     }
 
     It 'fails from a location outside the file system' {
@@ -194,6 +196,8 @@ Describe 'Start-MxcProcess' {
         $started = $mxc.Launcher.Requests.Count
         $e = Get-TerminatingError { Start-MxcProcess $FilePath -MxcPolicy $policy }
         $e.FullyQualifiedErrorId | Should -BeLike 'MxcCommandNotFound,*'
+        $e.TargetObject.Name | Should -Be 'TestPolicy'
+        $e.Exception.Message | Should -Match 'process\.commandLine'
         $mxc.Launcher.Requests.Count | Should -Be $started
     }
 

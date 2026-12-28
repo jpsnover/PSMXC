@@ -445,14 +445,22 @@ Found by Policy while building t/8:
   with a cached `alpine:latest`: a command ran as `root` in an `aarch64` WSL2 container and the container was torn down
   (`lifecycle.destroyOnExit` default true; no leftover distro).
   - **cwd:** `process.cwd` must be a **host Windows drive path**, mapped to `/mnt/<drive>` (`C:\…\out` →
-    `/mnt/c/…/out`); relative, drive-relative, UNC and in-container paths are rejected by the one-shot surface. An
-    absolute in-container cwd needs the state-aware lifecycle (D48).
+    `/mnt/c/…/out`); relative, drive-relative, UNC and in-container paths are rejected **by the one-shot surface** (the
+    absolute path the request carries). This is not the same as forbidding a relative `-WorkingDirectory` on the
+    cmdlets: a relative value is first resolved against the caller's location (as PowerShell does) and then grant-checked,
+    so `..\beside` that resolves outside the grant is refused, while a relative path that resolves into a grant is
+    accepted (t/104). An absolute in-container cwd needs the state-aware lifecycle (D48).
   - **Filesystem is confined by default.** Policy reproduced (4 variants) that **nothing from the host is mounted
     without a grant** — an ungranted cwd is just an empty folder in the container, and host paths outside any grant are
     not readable. (Corrects an earlier coordinator claim that "no file rules exposes all of `/mnt/c`": `ls /mnt/c`
     listing the bare mount point was misread as access; `C:\Windows` was in fact not listable and `hosts` not readable
     with no grant.) Grants (`readwritePaths`/`readonlyPaths`) **are** enforced. So a grant-less wslc policy is *not*
-    unconfined and must **not** be specially refused on that basis.
+    unconfined and must **not** be specially refused on that basis. Confirmed from outside the container on real MXC
+    (t/104): the hosts file, `C:\Windows` and a file beside the grant are unreadable (a control container granted them
+    reads them with the same script, so the failures are containment, not wrong paths); nothing is written outside the
+    read-write grant, judged by the host disk, **including from a Windows program started inside the container**; and
+    **root in the container cannot mount the drive or make a read-only grant writable** (two WSL-specific escapes that
+    both fail). Granted folders appear under `/mnt/<drive>` with spaces and capitals kept.
   - **Containment hole (fixed in t/101):** a read-only rule inside a read-write grant is **not** enforced when
     the parent is spelled differently (`C:\w` rw, `C:\W\keep` ro) or reached through a junction — the host file was
     overwritten. Fix: respell a read-only rule to the grant's spelling, and refuse the junction case. (Same family as
@@ -504,6 +512,17 @@ Found by Policy while building t/8:
     lifecycle sessions take a server slot rather than the single-container create-and-run store, so they need no store
     lock, but a 9th concurrent session is refused. `MxcWslcStoreBusy` (t/107) is the clear error when the create-and-run
     store's one slot is already taken.
+  - **Test coverage (t/104):** `tests/Wslc.Confinement.Tests.ps1` proves the confinement above from outside on real
+    `alpine` containers started through the public cmdlets, with a granted control container to rule out wrong paths;
+    `tests/Wslc.Refusal.Tests.ps1` starts no container and asserts that on Linux wslc is unavailable and nine launch
+    cmdlets (with and without `-AllowUnenforced`) plus `$PSNativeCommandMxcPolicy` refuse and run nothing, and that on
+    Windows seven kinds of bad working directory are refused before anything starts and availability matches the disk
+    (`null` with an empty image store). Traceability rows POL-26, LCH-29/30, SEC-22/23; TRN-03 now covered.
+  - **Pre-existing deviation, fixed (t/109, surfaced by t/104):** `MxcWorkingDirectoryNotFound`, `MxcCommandNotFound`
+    and `MxcNotAFileSystemPath` (all backends, predating wslc) carried the offending *path* as `TargetObject`, against
+    the rule that a refused launch has the **policy** there and names the field. t/109 makes all three — and a redirect
+    path outside the file system — carry the policy as `TargetObject` and name the field (`process.cwd`,
+    `process.commandLine`, or the parameter); ErrorIds and categories are unchanged.
 - **D27 No ReadyToRun builds in phase 0.** They would make the assemblies platform-specific. Revisit with measurements
   when packaging.
 
