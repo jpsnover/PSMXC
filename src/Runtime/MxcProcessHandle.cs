@@ -42,7 +42,8 @@ internal sealed class MxcProcessHandle : IMxcProcess
             {
                 if (_exitCode is not null || _disposed) return true;
                 if (_exit is { IsCompleted: true }) return true;
-                if (!_process.TryGetExitCode(out var code)) return false;
+                var code = 0;
+                if (!ComThread.Run(() => _process.TryGetExitCode(out code))) return false;
                 _exitCode = code;
                 Settle();
                 return true;
@@ -66,7 +67,7 @@ internal sealed class MxcProcessHandle : IMxcProcess
     {
         try
         {
-            var result = await _process.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            var result = await ComThread.Run(() => _process.WaitAsync(CancellationToken.None)).ConfigureAwait(false);
             lock (_lock) { _exitCode = result.ExitCode; Settle(); }
             return result.ExitCode;
         }
@@ -76,7 +77,7 @@ internal sealed class MxcProcessHandle : IMxcProcess
     public void Kill()
     {
         lock (_lock) if (_disposed || _exitCode is not null) return;
-        try { _process.Kill(); }
+        try { ComThread.Run(_process.Kill); }
         catch (Exception) when (HasExited) { }
     }
 
@@ -92,7 +93,7 @@ internal sealed class MxcProcessHandle : IMxcProcess
         _settled = true;
         try
         {
-            var metadata = _process.OutputMetadata;
+            var metadata = ComThread.Run(() => _process.OutputMetadata);
             if (metadata?.CaptureDenials?.OutputPath is { } written)
             {
                 if (!string.Equals(written, wanted, StringComparison.OrdinalIgnoreCase)) File.Move(written, wanted, overwrite: true);
@@ -154,6 +155,6 @@ internal sealed class MxcProcessHandle : IMxcProcess
         try { WaitForExitAsync().Wait(TimeSpan.FromSeconds(10)); } catch (AggregateException) { }
         lock (_lock) { if (_disposed) return; _disposed = true; }
         _interrupts?.Dispose();
-        _process.Dispose();
+        ComThread.Run(_process.Dispose);
     }
 }

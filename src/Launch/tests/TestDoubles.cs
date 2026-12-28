@@ -105,6 +105,11 @@ namespace MxcLaunchTests
         public string Pwsh;
         /// <summary>What the launcher could not record, told to the caller as the real one tells it.</summary>
         public string AuditFailure;
+        /// <summary>
+        /// A command line run in place of the request's, with the test's own environment, where the request names a
+        /// program of a Linux container and so nothing here could run it.
+        /// </summary>
+        public string StandIn;
 
         public string ResolveContainedPwsh() { return Pwsh; }
 
@@ -112,7 +117,7 @@ namespace MxcLaunchTests
         {
             Requests.Add(request);
             if (Refusal != null) throw Refusal;
-            var process = Run(request, !request.InheritConsole);
+            var process = Run(request, !request.InheritConsole, StandIn);
             if (AuditFailure != null) request.AuditFailed(AuditFailure);
             var started = new TestProcess(process, !request.InheritConsole);
             started.Denials.AddRange(Denials);
@@ -121,10 +126,10 @@ namespace MxcLaunchTests
         }
 
         // Interprets the command line as the real backends do: CreateProcess on Windows, sh -c elsewhere.
-        internal static Process Run(MxcLaunchRequest request, bool redirect)
+        internal static Process Run(MxcLaunchRequest request, bool redirect, string standIn = null)
         {
             var info = new ProcessStartInfo { UseShellExecute = false, WorkingDirectory = request.Process.WorkingDirectory };
-            var line = request.Process.CommandLine;
+            var line = standIn ?? request.Process.CommandLine;
             if (OperatingSystem.IsWindows())
             {
                 var end = line.IndexOf('"', 1);
@@ -137,8 +142,11 @@ namespace MxcLaunchTests
                 info.ArgumentList.Add("-c");
                 info.ArgumentList.Add(line);
             }
-            info.Environment.Clear();
-            foreach (var kv in request.Process.Environment) info.Environment[kv.Key] = kv.Value;
+            if (standIn == null)
+            {
+                info.Environment.Clear();
+                foreach (var kv in request.Process.Environment) info.Environment[kv.Key] = kv.Value;
+            }
             info.RedirectStandardInput = info.RedirectStandardOutput = info.RedirectStandardError = redirect;
             return System.Diagnostics.Process.Start(info);
         }

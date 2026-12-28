@@ -1,4 +1,5 @@
 using System.Management.Automation;
+using System.Text;
 using Policy = Microsoft.PowerShell.Mxc.MxcPolicy;
 
 namespace Microsoft.PowerShell.Mxc;
@@ -122,6 +123,11 @@ public sealed class StartMxcProcessCommand : MxcDenialVariableCmdlet
                 ErrorCategory.InvalidArgument, MxcDenialVariable);
 
         var plan = Prepare(MxcPolicy);
+        var pipesOnly = WslcLaunch.Applies(plan.Policy);
+        if (pipesOnly && AsNativeProgram)
+            Fail(new MxcException("MxcConsoleNotSupported",
+                "A WSL container cannot take this console, so no interactive shell can be started in one. Give pwsh -Command or -File.",
+                null, plan.Policy), plan.Policy);
         var executable = ResolveExecutable(FilePath, plan.Policy);
         string commandLine = "";
         var arguments = ArgumentList ?? Array.Empty<string>();
@@ -143,7 +149,8 @@ public sealed class StartMxcProcessCommand : MxcDenialVariableCmdlet
 
         if (!ShouldProcess($"{executable} (MXC policy {plan.Policy})", "Start contained process")) return;
 
-        var redirected = input is not null || output is not null || error is not null;
+        // Where there is no console to hand over, what the program writes is copied to this one, and it reads nothing.
+        var redirected = pipesOnly || input is not null || output is not null || error is not null;
         var streams = new Stream?[3];
         MxcDenialCapture? capture = null;
         IMxcProcess? process = null;
@@ -168,7 +175,7 @@ public sealed class StartMxcProcessCommand : MxcDenialVariableCmdlet
 
         // The host then leaves the console and Ctrl+C to the program, as it does for one it starts itself.
         if (AsNativeProgram) Host.NotifyBeginApplication();
-        var completion = RunAsync(process, redirected, streams, capture);
+        var completion = RunAsync(process, redirected, streams, capture, utf8: pipesOnly);
         if (PassThru) WriteObject(new MxcProcessHandle(process, completion, capture, plan, executable));
         if (!Wait) return;
 
@@ -220,7 +227,7 @@ public sealed class StartMxcProcessCommand : MxcDenialVariableCmdlet
     }
 
     /// <summary>Feeds and drains the pipes, then releases everything. Runs on after the cmdlet without -Wait.</summary>
-    private static async Task<int> RunAsync(IMxcProcess process, bool redirected, Stream?[] files, MxcDenialCapture? capture)
+    private static async Task<int> RunAsync(IMxcProcess process, bool redirected, Stream?[] files, MxcDenialCapture? capture, bool utf8)
     {
         try
         {
@@ -229,8 +236,13 @@ public sealed class StartMxcProcessCommand : MxcDenialVariableCmdlet
             if (redirected)
             {
                 feed = Task.Run(() => FeedAsync(files[0], process.StandardInput));
-                drains.Add(Task.Run(() => DrainAsync(process.StandardOutput, files[1], Console.OpenStandardOutput)));
-                drains.Add(Task.Run(() => DrainAsync(process.StandardError, files[2], Console.OpenStandardError)));
+                // A console shows bytes in its own code page, so text known to be UTF-8 (a Linux program's) is written as text.
+                drains.Add(Task.Run(() => utf8 && files[1] is null && !Console.IsOutputRedirected
+                    ? DrainTextAsync(process.StandardOutput, Console.Out)
+                    : DrainAsync(process.StandardOutput, files[1], Console.OpenStandardOutput)));
+                drains.Add(Task.Run(() => utf8 && files[2] is null && !Console.IsErrorRedirected
+                    ? DrainTextAsync(process.StandardError, Console.Error)
+                    : DrainAsync(process.StandardError, files[2], Console.OpenStandardError)));
             }
             var exitCode = await process.WaitForExitAsync().ConfigureAwait(false);
             await Task.WhenAll(drains).ConfigureAwait(false);
@@ -268,6 +280,19 @@ public sealed class StartMxcProcessCommand : MxcDenialVariableCmdlet
         {
             await target.WriteAsync(buffer.AsMemory(0, read)).ConfigureAwait(false);
             await target.FlushAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static async Task DrainTextAsync(Stream? pipe, TextWriter console)
+    {
+        if (pipe is null) return;
+        using var reader = new StreamReader(pipe, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, 4096, leaveOpen: true);
+        var buffer = new char[4096];
+        int read;
+        while ((read = await reader.ReadAsync(buffer.AsMemory()).ConfigureAwait(false)) > 0)
+        {
+            console.Write(buffer, 0, read);
+            console.Flush();
         }
     }
 

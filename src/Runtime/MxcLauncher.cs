@@ -53,10 +53,10 @@ internal sealed partial class MxcLauncher : IMxcLauncher
 
         try
         {
-            var process = Sdk.Dev.MxcContainer.SpawnWithExtendedOptionsJson(json, new Sdk.Dev.SpawnExtendedJsonOptions
+            var process = ComThread.Run(() => Sdk.Dev.MxcContainer.SpawnWithExtendedOptionsJson(json, new Sdk.Dev.SpawnExtendedJsonOptions
             {
                 Stdio = request.InheritConsole ? SpawnStdio.Inherit : SpawnStdio.Pipes,
-            });
+            }));
             var handle = new MxcProcessHandle(process, request, service);
             ContainerList.Add(handle, request);
             AuditLog.Write(request, service, handle.Id);

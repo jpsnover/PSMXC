@@ -79,17 +79,25 @@ public abstract class MxcLaunchCmdlet : PSCmdlet
         }
         else
         {
+            if (WslcLaunch.Applies(policy) && WslcLaunch.IsContainerPath(WorkingDirectory)) RefuseDirectory(WorkingDirectory, policy);
             path = ResolveFilePath(WorkingDirectory, "WorkingDirectory");
         }
+        // Before anything asks about it: a share whose server does not answer would be waited for.
+        if (WslcLaunch.Applies(policy) && !WslcLaunch.IsOnDrive(path)) RefuseDirectory(path, policy);
         if (!Directory.Exists(path))
             Fail("MxcWorkingDirectoryNotFound", $"The working directory '{path}' does not exist.", ErrorCategory.ObjectNotFound, path);
         if (!PolicyService.IsPathGranted(policy, path, write: false))
             Fail("MxcWorkingDirectoryNotGranted",
                 $"The policy '{policy}' grants no access to '{path}' (filesystem.readonlyPaths, readwritePaths, deniedPaths). " +
-                "Pass -WorkingDirectory with a granted path, or add the location to the policy.",
+                "Pass -WorkingDirectory with a granted path, or add the location to the policy." +
+                (WslcLaunch.Applies(policy) ? " A WSL container has only the granted folders, under /mnt/<drive>." : ""),
                 ErrorCategory.PermissionDenied, policy);
         return path;
     }
+
+    private void RefuseDirectory(string path, Policy policy) => Fail(new MxcException("MxcWorkingDirectoryNotOnDrive",
+        $"'{path}' cannot be the working directory (process.cwd) of a WSL container. Give a folder on a drive of this computer " +
+        "that the policy grants, such as C:\\work; the container sees it under /mnt/<drive>.", "process.cwd", policy), policy);
 
     /// <summary>A full file-system path for a PowerShell path, which need not exist.</summary>
     private protected string ResolveFilePath(string path, string parameterName)
@@ -136,10 +144,16 @@ public abstract class MxcLaunchCmdlet : PSCmdlet
 
     /// <summary>
     /// The host path of a native executable. A bare "pwsh" is the pwsh MXC can contain. For a backend with its own
-    /// file system (a Linux container on Windows) the name is left for the container to find.
+    /// file system (a Linux container on Windows) the name is left for the container to find, "pwsh" included.
     /// </summary>
     private protected string ResolveExecutable(string filePath, Policy policy)
     {
+        if (WslcLaunch.Applies(policy) && WslcLaunch.IsHostPath(filePath))
+            Fail(new MxcException("MxcCommandNotInContainer",
+                $"'{filePath}' is a path of this computer, and a WSL container runs the programs of its Linux image (process.commandLine). " +
+                "Name the program, or give its path in the container; a granted folder is there under /mnt/<drive>.",
+                "process.commandLine", policy), policy);
+        if (WslcLaunch.Applies(policy)) return filePath;
         var bare = filePath.IndexOfAny(new[] { '/', '\\' }) < 0;
         if (bare && (filePath.Equals("pwsh", PathComparison) || (OperatingSystem.IsWindows() && filePath.Equals("pwsh.exe", PathComparison))))
             return ContainedPwsh(policy);

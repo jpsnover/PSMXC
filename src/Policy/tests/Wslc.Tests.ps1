@@ -316,6 +316,8 @@ Describe 'A read-only folder inside a read-write grant, in a real container (Win
     BeforeAll {
         if (-not ($IsWindows -and (Test-Path (Join-Path $env:ProgramFiles 'WSL/wslc.exe')))) { return }
         . "$PSScriptRoot/../../Runtime/tests/CollectAudit.ps1"
+        . "$PSScriptRoot/../../Runtime/tests/WslcStore.ps1"
+        Enter-WslcStore
         $script:work = New-Folder (Join-Path $root Held)
         $script:kept = New-Folder (Join-Path $work Keep)
         $script:written = Join-Path $kept original.txt
@@ -329,6 +331,7 @@ Describe 'A read-only folder inside a read-write grant, in a real container (Win
         $script:policy = New-Wslc | Add-MxcFileRule -ReadWrite $work -ReadOnly (Get-OtherCase $kept)
         $script:command = '/bin/sh -c "ls; echo NET=$(ls /sys/class/net); echo changed > Keep/original.txt; echo new > beside.txt; echo RAN-TO-END"'
     }
+    AfterAll { if (Get-Command Exit-WslcStore -ErrorAction Ignore) { Exit-WslcStore } }
 
     It 'holds, commands are found with the image''s own PATH, and there is no network (Windows with wslc and pulled images)' -Skip:(-not $hasImages) {
         $out = Invoke-Wslc $Service.ToMxcJson($policy, (New-Spec $command $work))
@@ -352,6 +355,8 @@ Describe 'Network rules in a real container (Windows with wslc, pulled images an
     BeforeAll {
         if (-not ($IsWindows -and (Test-Path (Join-Path $env:ProgramFiles 'WSL/wslc.exe')))) { return }
         . "$PSScriptRoot/../../Runtime/tests/CollectAudit.ps1"
+        . "$PSScriptRoot/../../Runtime/tests/WslcStore.ps1"
+        Enter-WslcStore
         $script:folder = New-Folder (Join-Path $root Net)
         # Asks both public addresses and this machine's loopback, and says whether a container got through to it.
         function Invoke-Network($Policy) {
@@ -370,6 +375,7 @@ Describe 'Network rules in a real container (Windows with wslc, pulled images an
             finally { $listener.Stop() }
         }
     }
+    AfterAll { if (Get-Command Exit-WslcStore -ErrorAction Ignore) { Exit-WslcStore } }
 
     It 'allow only the address a TCP rule names, and keep off this machine''s loopback (Windows with wslc, pulled images and internet)' -Skip:(-not $hasInternet) {
         $p = New-Wslc | Add-MxcFileRule -ReadOnly $folder | Add-MxcNetworkRule -Egress -Allow -Cidr 1.1.1.1/32 -Protocol Tcp
