@@ -28,22 +28,38 @@ foreach ($p in $c.Parameters.Values | Where-Object Name -NotIn $added) {
         elseif ($a -isnot [Alias] -and "$a" -notlike 'System.Runtime.CompilerServices.Nullable*') { "    $a $($a.ValidValues)" }
     }
 }
+'=== finished'
 '@
     $all = foreach ($engine in 'this PowerShell', 'PowerShell 7.4') {
         foreach ($kind in 'scenarios', 'metadata') { foreach ($ours in '', $env:MXC_TEST_MODULE) { @{ Engine = $engine; Kind = $kind; Ours = $ours } } }
     }
     $here = $PSScriptRoot; $root = $script:root
     $this74 = $env:MXC_TEST_PWSH74; $thisExe = [Environment]::ProcessPath
-    $done = $all | ForEach-Object -ThrottleLimit 4 -Parallel {
-        $exe = $_.Engine -eq 'PowerShell 7.4' ? $using:this74 : $using:thisExe
-        $text = if ($_.Kind -eq 'metadata') { & $exe -NoProfile -NonInteractive -File (Join-Path $using:root metadata.ps1) $_.Ours 2>&1 }
-        else { & $exe -NoProfile -NonInteractive -File (Join-Path $using:here PlainImportScenarios.ps1) $using:mods $_.Ours 2>&1 }
-        @{ Key = "$($_.Engine)/$($_.Kind)/$([bool]$_.Ours)"; Lines = @($text | ForEach-Object { "$_" }) }
+    $run = {
+        param($Child, $Exe, $Root, $Here, $Mods)
+        $text = if ($Child.Kind -eq 'metadata') { & $Exe -NoProfile -NonInteractive -File (Join-Path $Root metadata.ps1) $Child.Ours 2>&1 }
+        else { & $Exe -NoProfile -NonInteractive -File (Join-Path $Here PlainImportScenarios.ps1) $Mods $Child.Ours 2>&1 }
+        $code = $LASTEXITCODE; $lines = @($text | ForEach-Object { "$_" })
+        $ended = $code -eq 0 -and $lines.Count -and $lines[-1] -ceq '=== finished'
+        @{ Key = "$($Child.Engine)/$($Child.Kind)/$([bool]$Child.Ours)"; Child = $Child; Lines = $lines; Ended = $ended
+           Problem = $ended ? $null : "exit code $code, $($lines.Count) lines, the last: $(($lines | Select-Object -Last 5) -join ' | ')" }
     }
-    $script:output = @{}; foreach ($d in $done) { $output[$d.Key] = $d.Lines }
+    $code = "$run"   # a script block can't be passed to another thread
+    $done = $all | ForEach-Object -ThrottleLimit 4 -Parallel { & ([scriptblock]::Create($using:code)) $_ ($_.Engine -eq 'PowerShell 7.4' ? $using:this74 : $using:thisExe) $using:root $using:here $using:mods }
+    # In a full run a child once gave nothing usable (t/99). One without our module is no evidence about it, so it runs once
+    # more, with a warning. One with our module is never repeated: that could hide a fault of ours.
+    $script:output = @{}
+    foreach ($d in $done) {
+        if (-not $d.Ended -and -not $d.Child.Ours) {
+            Write-Warning "$($d.Key) did not finish and is run again: $($d.Problem)"
+            $d = & $run $d.Child ($d.Child.Engine -eq 'PowerShell 7.4' ? $this74 : $thisExe) $root $here $mods
+        }
+        $output[$d.Key] = $d
+    }
     # Parameter binding names the class of the cmdlet in the error id. Nothing else is evened out.
     function Compare-Runs($Engine, $Kind) {
-        $a = $output["$Engine/$Kind/False"]; $b = @($output["$Engine/$Kind/True"] | ForEach-Object { $_.Replace('Microsoft.PowerShell.Mxc.ImportModuleCommand', 'Microsoft.PowerShell.Commands.ImportModuleCommand') })
+        foreach ($side in $false, $true) { $d = $output["$Engine/$Kind/$side"]; if (-not $d.Ended) { throw "The process for $($d.Key) did not finish: $($d.Problem)" } }
+        $a = $output["$Engine/$Kind/False"].Lines; $b = @($output["$Engine/$Kind/True"].Lines | ForEach-Object { $_.Replace('Microsoft.PowerShell.Mxc.ImportModuleCommand', 'Microsoft.PowerShell.Commands.ImportModuleCommand') })
         @{ BuiltIn = $a; Differences = @(for ($i = 0; $i -lt [Math]::Max($a.Count, $b.Count); $i++) { if ($a[$i] -cne $b[$i]) { "line ${i}: built-in '$($a[$i])', ours '$($b[$i])'" } }) }
     }
 }

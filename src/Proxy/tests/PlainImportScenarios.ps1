@@ -93,3 +93,5 @@ S 'position in Invoke-Expression' { Invoke-Expression 'Import-Module Nope' }
 S 'position in a created block' { & ([scriptblock]::Create("`nImport-Module Nope")) }
 S 'job' { (Start-ThreadJob { param($n) Import-Module $n -PassThru } -ArgumentList W | Receive-Job -Wait -AutoRemoveJob).Name }
 S 'nothing declared' { $before = (Get-Variable).Name; Import-Module W -Function Get-W; @((Get-Variable).Name | Where-Object { $_ -notin $before }) -join ',' }
+# The test takes output without this line for a process that ended early.
+'=== finished'
