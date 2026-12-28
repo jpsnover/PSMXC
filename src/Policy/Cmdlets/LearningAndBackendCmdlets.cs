@@ -188,7 +188,8 @@ public sealed class GetMxcBackendCommand : MxcPolicyCmdlet
         {
             bool? available = Backends.PlatformOf(backend) != platform ? false
                 : executor is null ? null
-                : backend == Backends.Wslc ? WslcRules.Available() : Present(backend, probe);
+                : backend == Backends.Wslc ? WslcRules.Available()
+                : backend == Backends.MicroVm ? MicroVmRules.Available() : Present(backend, probe);
             // Unprobed, only the backend 'Process' means is worth listing.
             if (!All && !(available ?? backend == preferred)) continue;
             WriteObject(Describe(backend, available, backend == preferred, probe));
@@ -224,6 +225,8 @@ public sealed class GetMxcBackendCommand : MxcPolicyCmdlet
             Backends.Lxc => (true, true, false, false, false, false, "Network and UI behaviour not verified."),
             Backends.IsolationSession => (false, false, false, false, false, false,
                 "No file rules, network restrictions or UI policy. This module cannot start commands or sessions in it, because a launch needs a granted working directory. Non-interactive."),
+            Backends.MicroVm => (true, true, true, false, false, false,
+                "Experimental. A Linux VM; granted folders appear under /mnt/<drive>. One-off commands only: no input, sessions or contained modules. Address rules only."),
             _ => (true, false, true, false, false, false,
                 "Linux container; granted folders appear under /mnt/<drive>. Network rules are TCP over IPv4, through a proxy unless everything is allowed; connections in only through port mappings. No UI policy, and no deny inside a grant."),
         };

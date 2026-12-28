@@ -67,6 +67,12 @@ internal static class Enforcement
                 if (policy.IngressDefaultAllow) Gap("network.ingress.default", "a WSL container accepts connections only through port mappings");
                 UiGaps(policy, Gap, "WSL containers do not enforce the UI policy");
                 break;
+
+            case Backends.MicroVm:
+                // No UI gaps: the guest is a VM with no display, clipboard or input of this machine's.
+                foreach (var (field, reason) in MicroVmRules.Refusals(target, local)) Gap(field, reason);
+                foreach (var (field, reason) in MicroVmRules.Unverified(policy)) Gap(field, reason);
+                break;
         }
         return gaps;
     }
@@ -143,7 +149,7 @@ internal static class Enforcement
             if (policy.Capabilities.Count > 0) gap("processContainer.capabilities", "capabilities exist only in the Windows process container");
             else if (policy.ExtensionJson.ContainsKey("processContainer")) gap("processContainer", "this section applies only to the Windows process container");
         }
-        foreach (var section in new[] { "seatbelt", "lxc", "wslc" })
+        foreach (var section in new[] { "seatbelt", "lxc", "wslc", "microvm" })
             if (backend != section && policy.ExtensionJson.ContainsKey(section)) gap(section, $"this section applies only to {section}");
     }
 

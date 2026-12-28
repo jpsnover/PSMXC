@@ -46,7 +46,7 @@ public sealed class SetMxcWarmPoolCommand : MxcRuntimeCmdlet
     {
         var policy = Resolve(MxcPolicy);
         if (!ShouldProcess(policy.ToString(), Count == 0 ? "Stop the warm pool" : $"Keep {Count} contained PowerShell(s) started")) return;
-        try { WarmPool.Set(policy, Count, AllowUnenforced); }
+        try { MxcLauncher.RefuseSession(policy); WarmPool.Set(policy, Count, AllowUnenforced); }
         catch (MxcException e) { throw Terminate(e, policy); }
     }
 }

@@ -8,14 +8,14 @@ internal static class PolicyValidator
 {
     public const string SchemaVersion = "1.0.0";
 
-    /// <summary>The containment values of the MXC 1.0.0 contract.</summary>
+    /// <summary>The containment values of the MXC 1.0.0 contract, and microvm, which is experimental (D59).</summary>
     public static readonly string[] Containments =
-        { "process", "processcontainer", "lxc", "bubblewrap", "seatbelt", "isolation_session", "wslc" };
+        { "process", "processcontainer", "lxc", "bubblewrap", "seatbelt", "isolation_session", "wslc", "microvm" };
 
-    private static readonly string[] s_later = { "vm", "microvm", "windows_sandbox", "hyperlight" };
+    private static readonly string[] s_later = { "vm", "windows_sandbox", "hyperlight" };
 
     private static readonly string[] s_objectSections =
-        { "lifecycle", "process", "fallback", "processContainer", "lxc", "seatbelt", "runtimeConfig", "telemetry", "wslc" };
+        { "lifecycle", "process", "fallback", "processContainer", "lxc", "seatbelt", "runtimeConfig", "telemetry", "wslc", "microvm" };
 
     /// <summary>Sections we round-trip without modelling.</summary>
     public static readonly string[] ExtensionSections =

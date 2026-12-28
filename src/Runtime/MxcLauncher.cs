@@ -31,7 +31,7 @@ internal sealed partial class MxcLauncher : IMxcLauncher
                 string.Join("; ", gaps.Select(g => $"{g.Field} ({g.Backend}): {g.Reason}")) +
                 ". Use -AllowUnenforced to launch anyway.", gaps[0].Field, policy);
 
-        if (policy.UiDisable && !OperatingSystem.IsLinux() && IsPowerShell(request.Process.CommandLine))
+        if (policy.UiDisable && !OperatingSystem.IsLinux() && !IsMicroVm(policy) && IsPowerShell(request.Process.CommandLine))
             throw new MxcException("MxcUiRequiredForPowerShell",
                 $"MXC policy '{policy}' sets ui.disable to true, and pwsh cannot start without it. Use New-MxcPolicy -ForPowerShell or Set-MxcUiRule -AllowUi.",
                 "ui.disable", policy);
@@ -48,6 +48,7 @@ internal sealed partial class MxcLauncher : IMxcLauncher
         return Start(request, (json, service) => new MxcProcessHandle(Sdk.Dev.MxcContainer.SpawnWithExtendedOptionsJson(json, new Sdk.Dev.SpawnExtendedJsonOptions
         {
             Stdio = request.InheritConsole ? SpawnStdio.Inherit : SpawnStdio.Pipes,
+            Experimental = IsMicroVm(request.Policy),
         }), request, service));
     }
 
@@ -57,12 +58,25 @@ internal sealed partial class MxcLauncher : IMxcLauncher
     /// </summary>
     internal IMxcProcess StartServer(MxcLaunchRequest request)
     {
+        RefuseSession(request.Policy);
         if (!WslcPaths.Applies(request.Policy)) return Start(request);
         var inside = request.Process.WorkingDirectory is { } folder && WslcPaths.IsInContainer(folder) ? folder : null;
         if (inside is not null) request = request with { Process = request.Process with { WorkingDirectory = null } };
         return Start(request, (json, _) => WslcServer.Start(request, json,
             inside ?? (WslcPaths.Folder(json) is { } granted ? WslcPaths.Mount(granted) : null), new WslcCalls()));
     }
+
+    /// <summary>A session is a pwsh driven over its standard input, which a microVM does not have.</summary>
+    internal static void RefuseSession(MxcPolicy policy)
+    {
+        if (IsMicroVm(policy))
+            throw new MxcException("MxcSessionNotSupported",
+                $"A microVM cannot hold a contained PowerShell session, because it takes no input (policy '{policy}', containment). " +
+                "Run a command with Invoke-MxcNative or Start-MxcProcess, or use another containment.", "containment", policy);
+    }
+
+    private static bool IsMicroVm(MxcPolicy policy) =>
+        policy.Containment.Equals("microvm", StringComparison.OrdinalIgnoreCase);
 
     private static IMxcProcess Start(MxcLaunchRequest request, Func<string, IMxcPolicyService, IMxcProcess> start)
     {
@@ -121,7 +135,7 @@ internal sealed partial class MxcLauncher : IMxcLauncher
     [GeneratedRegex(@"Invalid configuration at `([\w.\[\]]+)`")]
     private static partial Regex UnknownField();
 
-    [GeneratedRegex(@"\b(?:process|filesystem|network|ui|processContainer|runtimeConfig|lifecycle|seatbelt|lxc|wslc|fallback)(?:\.[A-Za-z]+(?:\[\d+\])*)+")]
+    [GeneratedRegex(@"\b(?:process|filesystem|network|ui|processContainer|runtimeConfig|lifecycle|seatbelt|lxc|wslc|microvm|fallback)(?:\.[A-Za-z]+(?:\[\d+\])*)+")]
     private static partial Regex FieldPath();
 
     private static string AddDenialCapture(string json, MxcLaunchRequest request)

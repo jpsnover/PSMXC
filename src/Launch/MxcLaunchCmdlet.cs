@@ -91,13 +91,13 @@ public abstract class MxcLaunchCmdlet : PSCmdlet
             Fail("MxcWorkingDirectoryNotGranted",
                 $"The policy '{policy}' grants no access to '{path}' (filesystem.readonlyPaths, readwritePaths, deniedPaths). " +
                 "Pass -WorkingDirectory with a granted path, or add the location to the policy." +
-                (WslcLaunch.Applies(policy) ? " A WSL container has only the granted folders, under /mnt/<drive>." : ""),
+                (WslcLaunch.Applies(policy) ? $" A {WslcLaunch.Name(policy)} has only the granted folders, under /mnt/<drive>." : ""),
                 ErrorCategory.PermissionDenied, policy);
         return path;
     }
 
     private void RefuseDirectory(string path, Policy policy) => Fail(new MxcException("MxcWorkingDirectoryNotOnDrive",
-        $"'{path}' cannot be the working directory (process.cwd) of a WSL container. Give a folder on a drive of this computer " +
+        $"'{path}' cannot be the working directory (process.cwd) of a {WslcLaunch.Name(policy)}. Give a folder on a drive of this computer " +
         "that the policy grants, such as C:\\work; the container sees it under /mnt/<drive>.", "process.cwd", policy), policy);
 
     /// <summary>A full file-system path for a PowerShell path, which need not exist.</summary>
@@ -151,7 +151,7 @@ public abstract class MxcLaunchCmdlet : PSCmdlet
     {
         if (WslcLaunch.Applies(policy) && WslcLaunch.IsHostPath(filePath))
             Fail(new MxcException("MxcCommandNotInContainer",
-                $"'{filePath}' is a path of this computer, and a WSL container runs the programs of its Linux image (process.commandLine). " +
+                $"'{filePath}' is a path of this computer, and a {WslcLaunch.Name(policy)} runs the programs of its Linux image (process.commandLine). " +
                 "Name the program, or give its path in the container; a granted folder is there under /mnt/<drive>.",
                 "process.commandLine", policy), policy);
         if (WslcLaunch.Applies(policy)) return filePath;

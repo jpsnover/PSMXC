@@ -15,7 +15,7 @@ public sealed class NewMxcPolicyCommand : MxcPolicyCmdlet
     public string? Name { get; set; }
 
     [Parameter]
-    [ValidateSet("Process", "ProcessContainer", "Bubblewrap", "Seatbelt", "Lxc", "IsolationSession", "isolation_session", "Wslc")]
+    [ValidateSet("Process", "ProcessContainer", "Bubblewrap", "Seatbelt", "Lxc", "IsolationSession", "isolation_session", "Wslc", "MicroVm")]
     public string Containment { get; set; } = "Process";
 
     [Parameter]
@@ -34,6 +34,10 @@ public sealed class NewMxcPolicyCommand : MxcPolicyCmdlet
         if (containment == "isolationsession") containment = "isolation_session";
         var policy = new MxcPolicy { Name = Name, Containment = containment };
         var wslc = containment == Backends.Wslc;
+        var microVm = containment == Backends.MicroVm;
+        // Contained modules run in a PowerShell session, and a microVM takes no input to drive one.
+        if (microVm && ForModule is { Length: > 0 })
+            Fail("MxcInvalidPolicy", "-ForModule needs a contained session, which a microVM cannot hold", "containment", policy);
 
         // A WSL container is a Linux one with no way to this machine's windows, and MXC takes no ui section for it. So
         // the policy asks for no restriction, and none is claimed; one asked for later is an enforcement gap.
@@ -52,12 +56,18 @@ public sealed class NewMxcPolicyCommand : MxcPolicyCmdlet
             // refuses to start a container with a grant on a missing path.
             var module = System.IO.Path.GetDirectoryName(typeof(NewMxcPolicyCommand).Assembly.Location)!;
             var server = System.IO.Path.Combine(module, "container");
-            if (Directory.Exists(server)) AddDistinct(policy.ReadOnlyPaths, CheckedPath(server, server, "filesystem.readonlyPaths", policy));
+            if (!microVm && Directory.Exists(server)) AddDistinct(policy.ReadOnlyPaths, CheckedPath(server, server, "filesystem.readonlyPaths", policy));
         }
 
         // A Linux container cannot run this machine's pwsh, so it takes an image that has one.
         if (ForPowerShell && wslc)
             policy.ExtensionJson["wslc"] = new JsonObject { ["image"] = PowerShellImage(RuntimeInformation.OSArchitecture) }.ToJsonString();
+        else if (ForPowerShell && microVm)
+            policy.ExtensionJson["microvm"] = new JsonObject
+            {
+                ["image"] = PowerShellImage(Architecture.X64),
+                ["provision"] = new JsonObject { ["memoryMib"] = MicroVmRules.PowerShellMemoryMB },
+            }.ToJsonString();
         else if (ForPowerShell)
         {
             var pwsh = Guard(() => MxcServices.Get<IMxcLauncher>().ResolveContainedPwsh(), policy);
@@ -73,6 +83,39 @@ public sealed class NewMxcPolicyCommand : MxcPolicyCmdlet
             foreach (var path in paths)
                 AddDistinct(policy.ReadOnlyPaths, CheckedPath(path, path, "filesystem.readonlyPaths", policy));
         }
+        WriteObject(policy);
+    }
+}
+
+/// <summary>Sets the image and memory of a microVM: the microvm section of a policy.</summary>
+[Cmdlet(VerbsCommon.Set, "MxcMicroVmConfig")]
+[OutputType(typeof(MxcPolicy))]
+public sealed class SetMxcMicroVmConfigCommand : MxcPolicyCmdlet
+{
+    [Parameter(Mandatory = true, ValueFromPipeline = true, Position = 0)]
+    public MxcPolicy Policy { get; set; } = null!;
+
+    /// <summary>An image reference that includes its registry.</summary>
+    [Parameter]
+    [ValidateNotNullOrEmpty]
+    public string? Image { get; set; }
+
+    [Parameter]
+    [ValidateRange(1, int.MaxValue)]
+    public int? MemoryMB { get; set; }
+
+    protected override void ProcessRecord()
+    {
+        if (!Policy.Containment.Equals(Backends.MicroVm, StringComparison.OrdinalIgnoreCase))
+            Fail("MxcInvalidPolicy", $"applies only to a microvm policy, and this one is for '{Policy.Containment}'", "microvm", Policy);
+        if (Image is null && MemoryMB is null) Fail("MxcNoRule", "Give -Image or -MemoryMB.", target: Policy);
+        var policy = Policy.Clone();
+        var section = policy.ExtensionJson.TryGetValue("microvm", out var json)
+            ? (JsonObject)JsonNode.Parse(json)! : new JsonObject();
+        if (Image is not null) section["image"] = Image;
+        if (MemoryMB is { } memory) section["provision"] = new JsonObject { ["memoryMib"] = memory };
+        policy.ExtensionJson["microvm"] = section.ToJsonString();
+        Guard(() => { PolicyValidator.Validate(policy); return true; }, Policy);
         WriteObject(policy);
     }
 }

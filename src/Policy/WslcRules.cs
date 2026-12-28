@@ -94,15 +94,15 @@ internal static class WslcRules
     }
 
     /// <summary>Why a container cannot start in this folder, or null.</summary>
-    public static string? WorkingDirectoryProblem(MxcPolicy policy, string folder)
+    public static string? WorkingDirectoryProblem(MxcPolicy policy, string folder, string guest = "a WSL container")
     {
         if (folder.Length < 3 || !char.IsAsciiLetter(folder[0]) || folder[1] != ':' || folder[2] is not ('\\' or '/'))
-            return "is not a folder on a drive of this machine, which is what a WSL container maps to /mnt/<drive>";
+            return $"is not a folder on a drive of this machine, which is what {guest} maps to /mnt/<drive>";
         if (PathRules.Problem(folder, out var normalized, allowRoot: true) is { } problem) return problem;
         if (!Directory.Exists(normalized)) return "is not a folder that exists";
         var path = DiskSpelling(normalized);
         return policy.ReadOnlyPaths.Concat(policy.ReadWritePaths).Any(g => PathRules.IsUnder(path, new Rule(g).Spelled, StringComparison.Ordinal))
-            ? null : "is not inside a folder the policy grants by this path, so a WSL container would start in an empty folder";
+            ? null : $"is not inside a folder the policy grants by this path, so {guest} would start in an empty folder";
     }
 
     /// <summary>

@@ -74,6 +74,9 @@ public sealed class InvokeMxcNativeCommand : MxcDenialVariableCmdlet, IDisposabl
 
         var plan = Prepare(policyArgument!);
         _policy = plan.Policy;
+        // Refused before the launch: input that is silently dropped would make the program's answer wrong.
+        if (WslcLaunch.TakesNoInput(plan.Policy) && (MyInvocation.ExpectingInput || MyInvocation.BoundParameters.ContainsKey(nameof(InputObject))))
+            Fail(WslcLaunch.NoInput(plan.Policy), plan.Policy);
         var executable = ResolveExecutable(MxcFilePath, plan.Policy);
         var arguments = new List<string>();
         Flatten(MxcArgumentList, arguments);

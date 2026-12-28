@@ -13,6 +13,7 @@ internal sealed class MxcSessionService : IMxcSessionService
     {
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentNullException.ThrowIfNull(options);
+        MxcLauncher.RefuseSession(policy);
         var key = (MxcServices.Get<IMxcPolicyService>().GetHash(policy), options.LanguageMode, options.EndpointLanguageMode, options.AllowUnenforced, options.NoHostPrompt);
         MxcSession session;
         lock (_sessions)

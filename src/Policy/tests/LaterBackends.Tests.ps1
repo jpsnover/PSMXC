@@ -1,7 +1,7 @@
 # MXC has names for backends that schema 1.0.0 does not take and this module does not model. A policy can still be
 # given one by setting the property, so every way to use a policy has to refuse it: none of its rules would be enforced.
 BeforeDiscovery {
-    $names = 'microvm', 'hyperlight', 'vm', 'windows_sandbox', 'MicroVM'
+    $names = 'hyperlight', 'vm', 'windows_sandbox', 'HyperLight'
 }
 
 BeforeAll {
@@ -75,7 +75,7 @@ Describe 'A policy with containment <_>' -ForEach $names {
 
 Describe 'The backends MXC names later' {
     It 'are not listed as backends' {
-        @(Get-MxcBackend -All).Name | Where-Object { $_ -match 'vm|hyperlight|sandbox' } | Should -BeNullOrEmpty
+        @(Get-MxcBackend -All).Name | Where-Object { $_ -match 'vm|hyperlight|sandbox' -and $_ -ne 'microvm' } | Should -BeNullOrEmpty
     }
     It 'are refused by MXC itself in a 1.0.0 request, behind this module (<_>)' -ForEach 'microvm', 'hyperlight' {
         $request = ConvertTo-Hashtable $Service.ToMxcJson((New-MxcPolicy), (New-Spec))

@@ -126,9 +126,10 @@ public sealed class StartMxcProcessCommand : MxcDenialVariableCmdlet
         var pipesOnly = WslcLaunch.Applies(plan.Policy);
         if (pipesOnly && AsNativeProgram)
             Fail(new MxcException("MxcConsoleNotSupported",
-                "A WSL container cannot take this console, so no interactive shell can be started in one this way. " +
-                "Use Enter-MxcSession -MxcPolicy, or give pwsh -Command or -File.",
+                $"A {WslcLaunch.Name(plan.Policy)} cannot take this console, so no interactive shell can be started in one this way. " +
+                (WslcLaunch.TakesNoInput(plan.Policy) ? "Give pwsh -Command or -File." : "Use Enter-MxcSession -MxcPolicy, or give pwsh -Command or -File."),
                 null, plan.Policy), plan.Policy);
+        if (RedirectStandardInput is not null && WslcLaunch.TakesNoInput(plan.Policy)) Fail(WslcLaunch.NoInput(plan.Policy), plan.Policy);
         var executable = ResolveExecutable(FilePath, plan.Policy);
         string commandLine = "";
         var arguments = ArgumentList ?? Array.Empty<string>();

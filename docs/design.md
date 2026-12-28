@@ -23,8 +23,7 @@ as in architecture, so a difference below is not known to come from the CPU.
   `uiCapabilities` true; `guardedCaptureAvailable`, `bfscfgPresent`, `bfsCompiledIn` false.
 - **Hyperlight is reported available here.** Nothing was set up or run with it. It is a different backend from
   `microvm`. The fail-closed handling (t/100) is unchanged.
-- **`microvm` works here, tried by hand** (feasibility only; the module still refuses it, and whether to reopen t/97 is
-  the human's). Experimental, `1.1.0-alpha`, Windows x64 with Windows Hypervisor Platform (already enabled here). It
+- **`microvm` works here, tried by hand** (feasibility only; before the module had it; see D59). Experimental, `1.1.0-alpha`, Windows x64 with Windows Hypervisor Platform (already enabled here). It
   needs the npm package `@microsoft/mxc-sdk-nvx-runtime-win32-x64` 1.3.0, whose directory the SDK registers with
   `mxc_register_runtime_directory`; tried through the Node SDK only, not from .NET or `wxc-exec`.
   - An Azure Linux guest (kernel 6.18), root, 1 CPU, about 236 MB. First run 17.7 s (image and templates), then
@@ -578,6 +577,25 @@ Found by Policy while building t/8:
     the rule that a refused launch has the **policy** there and names the field. t/109 makes all three — and a redirect
     path outside the file system — carry the policy as `TargetObject` and name the field (`process.cwd`,
     `process.commandLine`, or the parameter); ErrorIds and categories are unchanged.
+- **D59 The MicroVM backend runs one-off commands** (asked for by the human, reopening t/97). `Invoke-MxcNative` and
+  `Start-MxcProcess` only, Windows x64 only. MXC marks it experimental and takes it only as a `1.1.0-alpha` request.
+  - **Policy:** `containment` is `microvm`, the schema stays 1.0.0, and the `microvm` section (image, memory) is passed
+    through. `MicroVmRules.Shape` turns the document into the request: version, default image, no `ui`,
+    `inheritDefaultEnv`, and the working directory as `/mnt/<drive>/...`.
+  - **No input.** MXC gives a microVM no standard input and no PTY, one-shot or `exec`. So piped and redirected input
+    are refused, and so are sessions, jobs, `Invoke-MxcCommand` and contained modules (`MxcSessionNotSupported`). A file
+    in a read-only grant did carry input in a by-hand test (1.7 ms round trip); nothing is built on it.
+  - **Refused, also with `-AllowUnenforced`:** a read-only rule inside a read-write grant, a grant on a missing path or a
+    network share, a working directory that no grant holds, a machine that is not x64.
+  - **Reported as gaps:** network rules with ports, protocols or IPv6, ingress and host loopback: not verified. No UI
+    gaps, as the guest has no display or clipboard.
+  - **Runtime:** NuGet `Microsoft.Mxc.Sdk.Nvx.Runtime` 1.3.0 (about 69 MB), referenced only when the build runs on
+    Windows x64, so a module built elsewhere has no microVM support. The SDK finds `aci-edge-sandboxes` beside the
+    module without registration. The executor's dry run needs `ACI_EDGE_SANDBOXES_AGENT_ARTIFACTS_DIR`.
+  - The store `%LOCALAPPDATA%\Microsoft\MXC\nvx` is a protected host folder. A first launch downloads the image,
+    even when the policy denies outbound traffic.
+  - MXC reports process id 0; stop such a container by object or policy name.
+  - Not verified: UDP, DNS under address rules, ingress, host loopback, concurrency beyond two, an ARM64 machine.
 - **D27 No ReadyToRun builds in phase 0.** They would make the assemblies platform-specific. Revisit with measurements
   when packaging. x64 timings are now under "Verified on x64"; no ReadyToRun build was measured, so this stands.
 

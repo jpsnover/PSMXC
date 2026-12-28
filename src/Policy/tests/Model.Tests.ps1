@@ -261,7 +261,7 @@ Describe 'Export and import' {
         @{ Name = 'a retired default'; Json = '{"version":"1.0.0","network":{"defaultPolicy":"block"}}'; Field = 'network.defaultPolicy' }
         @{ Name = 'a bad containment'; Json = '{"version":"1.0.0","containment":"jail"}'; Field = 'containment' }
         @{ Name = 'an upper-case containment'; Json = '{"version":"1.0.0","containment":"Process"}'; Field = 'containment' }
-        @{ Name = 'a later containment'; Json = '{"version":"1.0.0","containment":"microvm"}'; Field = 'containment' }
+        @{ Name = 'a later containment'; Json = '{"version":"1.0.0","containment":"hyperlight"}'; Field = 'containment' }
         @{ Name = 'a relative path'; Json = '{"version":"1.0.0","filesystem":{"readonlyPaths":["src"]}}'; Field = 'filesystem.readonlyPaths' }
         @{ Name = 'a relative denied path'; Json = '{"version":"1.0.0","filesystem":{"deniedPaths":["../x"]}}'; Field = 'filesystem.deniedPaths' }
         @{ Name = 'a bad network default'; Json = '{"version":"1.0.0","network":{"egress":{"default":"block"}}}'; Field = 'network.egress.default' }

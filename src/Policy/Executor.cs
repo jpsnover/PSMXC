@@ -10,9 +10,9 @@ internal enum MxcPlatform { Windows, Linux, MacOS }
 internal static class Backends
 {
     public const string ProcessContainer = "processcontainer", Bubblewrap = "bubblewrap", Seatbelt = "seatbelt",
-        Lxc = "lxc", IsolationSession = "isolation_session", Wslc = "wslc";
+        Lxc = "lxc", IsolationSession = "isolation_session", Wslc = "wslc", MicroVm = "microvm";
 
-    public static readonly string[] All = { ProcessContainer, Bubblewrap, Seatbelt, Lxc, IsolationSession, Wslc };
+    public static readonly string[] All = { ProcessContainer, Bubblewrap, Seatbelt, Lxc, IsolationSession, Wslc, MicroVm };
 
     public static MxcPlatform Current => OperatingSystem.IsWindows() ? MxcPlatform.Windows
         : OperatingSystem.IsMacOS() ? MxcPlatform.MacOS : MxcPlatform.Linux;
@@ -86,6 +86,9 @@ internal static class Executor
         foreach (var a in arguments) start.ArgumentList.Add(a);
         // The executor runs programs it finds on PATH: only in folders that no container may write.
         if (OperatingSystem.IsLinux()) start.Environment["PATH"] = string.Join(':', HostPrograms.Search().Folders);
+        // The microVM agent is looked for beside the executor, which does not carry it; the module does.
+        if (arguments.Contains("--experimental") && Directory.Exists(MicroVmRules.Runtime))
+            start.Environment["ACI_EDGE_SANDBOXES_AGENT_ARTIFACTS_DIR"] = MicroVmRules.Runtime;
         try
         {
             using var process = Process.Start(start)!;
@@ -117,7 +120,9 @@ internal static class Executor
     /// <summary>Null when the executor accepts the request, else its reason.</summary>
     public static string? DryRun(string executor, string json)
     {
-        var (code, output, error) = RunWithConfig(executor, json, "--dry-run");
+        var (code, output, error) = json.Contains(MicroVmRules.RequestVersion, StringComparison.Ordinal)
+            ? RunWithConfig(executor, json, "--experimental", "--dry-run")
+            : RunWithConfig(executor, json, "--dry-run");
         return code == 0 ? null : Reason(output, error, code);
     }
 

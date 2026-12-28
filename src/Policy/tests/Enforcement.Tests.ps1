@@ -57,7 +57,7 @@ Describe 'Test-MxcPolicy: what each backend will not enforce' {
     }
     It 'reports every backend with All, one result each' {
         $results = @(New-MxcPolicy -Name N | Test-MxcPolicy -Backend All)
-        $results.Backend | Should -Be 'processcontainer', 'bubblewrap', 'seatbelt', 'lxc', 'isolation_session', 'wslc'
+        $results.Backend | Should -Be 'processcontainer', 'bubblewrap', 'seatbelt', 'lxc', 'isolation_session', 'wslc', 'microvm'
         $results[0].Name | Should -Be N
     }
 }
@@ -162,7 +162,7 @@ Describe 'Get-MxcBackend' {
         $list.Available | Should -Not -Contain $false
     }
     It 'lists the others with -All' {
-        @(Get-MxcBackend -All).Name | Should -Be 'processcontainer', 'bubblewrap', 'seatbelt', 'lxc', 'isolation_session', 'wslc'
+        @(Get-MxcBackend -All).Name | Should -Be 'processcontainer', 'bubblewrap', 'seatbelt', 'lxc', 'isolation_session', 'wslc', 'microvm'
     }
 }
 

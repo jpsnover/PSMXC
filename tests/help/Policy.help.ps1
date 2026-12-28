@@ -105,6 +105,19 @@
             )
             Links = 'New-MxcPolicy', 'Test-MxcPolicy', 'Get-MxcBackend'
         }
+        'Set-MxcMicroVmConfig' = @{
+            Synopsis = 'Sets the image and memory of a microVM policy.'
+            Description = 'Changes the microvm section of a policy made with New-MxcPolicy -Containment MicroVm. A policy for another kind of container is an error. A setting you do not name keeps its value, and at least one must be named.',
+                'A microVM is a Linux virtual machine made from an image, on Windows x64. MXC marks it experimental. It runs one command at a time, takes no standard input and holds no PowerShell session.'
+            Parameters = @{
+                Image = 'The image to make the microVM from, with its registry, such as mcr.microsoft.com/azurelinux/base/core:3.0, which is used when the policy names none. New-MxcPolicy -ForPowerShell sets an image that has pwsh.'
+                MemoryMB = 'The memory the guest gets, in megabytes, 1 or more.'
+            }
+            Examples = @(
+                @{ Title = 'Choose an image and memory'; Code = '$vm = New-MxcPolicy Build -Containment MicroVm | Set-MxcMicroVmConfig -Image mcr.microsoft.com/azurelinux/base/python:3.12 -MemoryMB 512'; Remarks = 'The policy grants no files and no network yet. Add rules to it as to any other policy.' }
+            )
+            Links = 'New-MxcPolicy', 'Invoke-MxcNative', 'Get-MxcBackend'
+        }
         'Test-MxcPolicy' = @{
             Synopsis = 'Checks a policy and reports what a backend will not enforce.'
             Description = 'Returns one result for each backend. IsValid says whether the policy is well formed. Gaps lists each field the backend will not enforce, with the reason. IsEnforced is true when the policy is valid and has no gaps.', 'If the MXC executor is on this machine, it checks the policy too. MxcCheck says whether it did. Nothing in the policy is run.', 'Warnings lists risks that are not gaps. One is a policy file that the policy itself lets a container change: the next launch that reads the file may then grant more.'

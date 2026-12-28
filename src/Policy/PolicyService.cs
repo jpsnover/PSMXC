@@ -34,6 +34,8 @@ public sealed class MxcPolicyModuleInitializer : IModuleAssemblyInitializer
         MxcHostFolders.Register("the WSL container image store", () => OperatingSystem.IsWindows() ? WslcRules.ProtectedStore() : null);
         // Before it exists too, so that no container can put one there for the first session.
         MxcHostFolders.Register("the WSL session image store", () => OperatingSystem.IsWindows() ? WslcRules.SessionStores : null);
+        // What later microVMs are started from. What the host runs for one is beside the module, which is protected.
+        MxcHostFolders.Register("the microVM template store", () => OperatingSystem.IsWindows() ? MicroVmRules.Store : null);
         MxcHostFolders.Register("the per-user policy store",() => PolicyStore.Root(MxcPolicyScope.CurrentUser));
         MxcHostFolders.Register("the per-machine policy store", () => PolicyStore.Root(MxcPolicyScope.AllUsers));
     }
@@ -163,11 +165,13 @@ internal sealed class MxcPolicyService : IMxcPolicyService
             throw PolicyValidator.Invalid(field, refused.Reason, policy);
         if (backend == Backends.Wslc && WslcRules.Refusals(policy, local: true).FirstOrDefault() is { Field: { } wslField } wsl)
             throw PolicyValidator.Invalid(wslField, wsl.Reason, policy);
+        if (backend == Backends.MicroVm && MicroVmRules.Refusals(policy, local: true).FirstOrDefault() is { Field: { } vmField } vm)
+            throw PolicyValidator.Invalid(vmField, vm.Reason, policy);
         if (process is not null) ValidateProcess(policy, process, backend);
         LaunchRules.RefuseWritableLinks(policy);
         // What is changed here depends on this machine's files, so it is not part of the policy or its hash.
         var request = LaunchRules.WithoutRepeatedGrants(policy);
-        if (backend == Backends.Wslc)
+        if (backend is Backends.Wslc or Backends.MicroVm)
         {
             request = request.Clone();
             Respell(request.ReadOnlyPaths);
@@ -195,6 +199,7 @@ internal sealed class MxcPolicyService : IMxcPolicyService
             // The image's own PATH and HOME, without which no command is found. Nothing of the host's is added.
             if (document["process"] is { } started) started["inheritDefaultEnv"] = true;
         }
+        if (backend == Backends.MicroVm) MicroVmRules.Shape(document);
         return PolicyJson.Write(document, indented: false);
     }
 
@@ -211,8 +216,8 @@ internal sealed class MxcPolicyService : IMxcPolicyService
             throw PolicyValidator.Invalid("process.commandLine", "is empty or has a null character", policy);
         if (!string.IsNullOrEmpty(process.WorkingDirectory))
         {
-            var problem = backend == Backends.Wslc
-                ? WslcRules.WorkingDirectoryProblem(policy, process.WorkingDirectory)
+            var problem = backend is Backends.Wslc or Backends.MicroVm
+                ? WslcRules.WorkingDirectoryProblem(policy, process.WorkingDirectory, backend == Backends.Wslc ? "a WSL container" : "a microVM")
                 : PathRules.Problem(process.WorkingDirectory, out _, allowRoot: true);
             if (problem is not null) throw PolicyValidator.Invalid("process.cwd", $"'{process.WorkingDirectory}' {problem}", policy);
         }
@@ -222,7 +227,7 @@ internal sealed class MxcPolicyService : IMxcPolicyService
             if (name.Length == 0 || name.Contains('=') || name.Contains('\0') || value is null || value.Contains('\0'))
                 throw PolicyValidator.Invalid("process.env", $"'{name}' is not a usable variable", policy);
         }
-        if (Backends.PlatformOf(backend) == MxcPlatform.Windows && backend != Backends.Wslc)
+        if (Backends.PlatformOf(backend) == MxcPlatform.Windows && backend is not (Backends.Wslc or Backends.MicroVm))
         {
             var missing = new[] { "SYSTEMROOT", "LOCALAPPDATA" }
                 .Where(n => !process.Environment.Keys.Contains(n, StringComparer.OrdinalIgnoreCase)).ToList();
@@ -282,7 +287,7 @@ internal sealed class MxcPolicyService : IMxcPolicyService
             if (allow.Any(p => p.IsMatch(name)) && !deny.Any(p => p.IsMatch(name))) result[name] = value;
         }
 
-        if (platform == MxcPlatform.Windows && Backends.Resolve(policy.Containment, platform) == Backends.Wslc)
+        if (platform == MxcPlatform.Windows && Backends.Resolve(policy.Containment, platform) is Backends.Wslc or Backends.MicroVm)
         {
             // A Linux container has no use for what says where things are on Windows, and Windows' PATH would leave it
             // finding no command. A value that is not the host's was asked for, and stays.

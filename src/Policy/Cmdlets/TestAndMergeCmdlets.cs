@@ -28,7 +28,7 @@ public sealed class TestMxcPolicyCommand : MxcPolicyCmdlet
     public object Policy { get; set; } = null!;
 
     [Parameter]
-    [ValidateSet("ProcessContainer", "Bubblewrap", "Seatbelt", "Lxc", "IsolationSession", "Wslc", "All")]
+    [ValidateSet("ProcessContainer", "Bubblewrap", "Seatbelt", "Lxc", "IsolationSession", "Wslc", "MicroVm", "All")]
     public string[]? Backend { get; set; }
 
     protected override void ProcessRecord()

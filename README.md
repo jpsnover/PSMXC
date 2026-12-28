@@ -59,6 +59,7 @@ reaches only the files the policy grants plus what the operating system lets eve
 | Linux | Bubblewrap. Network rules also need `slirp4netns`, `iptables` and related tools. Tested on Ubuntu in WSL |
 | macOS | Seatbelt. **Written but never run** |
 | WSL containers (optional) | Windows with a WSL that ships `wslc.exe` |
+| MicroVMs (optional) | Windows x64 with Windows Hypervisor Platform; build the module on such a machine |
 
 On Windows, MXC cannot contain a Microsoft Store (MSIX) build of PowerShell. Install PowerShell from the MSI or zip
 package, or point `MXC_PWSH_PATH` at an unpackaged `pwsh` folder.
@@ -177,7 +178,8 @@ What differs from an in-process module:
 | Seatbelt | macOS | Never run |
 | WSL container (`Wslc`) | Windows | Runs a Linux image. Granted folders appear under `/mnt/<drive>`. No deny inside a grant |
 | Isolation session | Windows | Available in `Get-MxcBackend`, but no cmdlet here can start a command in it |
-| MicroVM, Hyperlight, Windows Sandbox | | **Not supported.** A policy naming them is refused |
+| MicroVM (`MicroVm`) | Windows x64 | **Experimental.** A Linux VM, one command at a time. No input, sessions or contained modules |
+| Hyperlight, Windows Sandbox | | **Not supported.** A policy naming them is refused |
 
 `Get-MxcBackend` reports what this machine has and what each backend can enforce.
 
@@ -196,6 +198,22 @@ Invoke-MxcCommand -MxcPolicy $linux { uname -a }
 
 `--wslc-daemon-slots` also fills the separate stores that sessions use. `Set-MxcWslcConfig` sets the image, CPU,
 memory, GPU, image tar file and TCP port mappings.
+
+### MicroVMs
+
+A microVM runs a Linux command in its own virtual machine. MXC marks this backend experimental.
+
+```powershell
+$vm = New-MxcPolicy -Containment MicroVm | Add-MxcFileRule -ReadWrite $out
+Set-Location $out
+Invoke-MxcNative -MxcPolicy $vm uname -sr
+```
+
+- Only `Invoke-MxcNative` and `Start-MxcProcess` work. A microVM takes no standard input, so piping into it,
+  `Invoke-Command`, jobs, sessions and contained modules are refused.
+- It cannot run Windows programs.
+- `Set-MxcMicroVmConfig` sets the image and memory. The first launch downloads the image, even when the policy denies
+  outbound traffic.
 
 ## Security: what is and is not guaranteed
 
