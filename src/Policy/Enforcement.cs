@@ -58,13 +58,7 @@ internal static class Enforcement
                 break;
 
             case Backends.IsolationSession:
-                const string Network = "a session container cannot restrict networking";
-                if (!policy.EgressDefaultAllow) Gap("network.egress.default", Network);
-                if (policy.EgressDeny.Count > 0) Gap("network.egress.deny", Network);
-                if (policy.EgressAllow.Count > 0) Gap("network.egress.allow", Network);
-                if (!policy.IngressDefaultAllow) Gap("network.ingress.default", Network);
-                if (!policy.HostLoopbackAllow) Gap("network.ingress.hostLoopback", Network);
-                if (policy.DeniedPaths.Count > 0) Gap("filesystem.deniedPaths", "denied paths are not documented for session containers");
+                foreach (var (field, reason) in SessionRefusals(policy)) Gap(field, reason);
                 UiGaps(policy, Gap, "a session container does not enforce the UI policy");
                 break;
 
@@ -76,6 +70,24 @@ internal static class Enforcement
                 break;
         }
         return gaps;
+    }
+
+    /// <summary>
+    /// What MXC's isolation session backend does not start at all, checked with MXC 1.3.0's validation. Unlike what is
+    /// merely not enforced, no launch can accept these.
+    /// </summary>
+    public static IEnumerable<(string Field, string Reason)> SessionRefusals(MxcPolicy policy)
+    {
+        const string Files = "a session container takes no file rules, and MXC does not start one that has any (-AllowUnenforced does not change that)";
+        const string Network = "a session container cannot restrict networking, and MXC does not start one unless all of it is allowed (-AllowUnenforced does not change that)";
+        if (policy.ReadOnlyPaths.Count > 0) yield return ("filesystem.readonlyPaths", Files);
+        if (policy.ReadWritePaths.Count > 0) yield return ("filesystem.readwritePaths", Files);
+        if (policy.DeniedPaths.Count > 0) yield return ("filesystem.deniedPaths", Files);
+        if (!policy.EgressDefaultAllow) yield return ("network.egress.default", Network);
+        if (policy.EgressDeny.Count > 0) yield return ("network.egress.deny", Network);
+        if (policy.EgressAllow.Count > 0) yield return ("network.egress.allow", Network);
+        if (!policy.IngressDefaultAllow) yield return ("network.ingress.default", Network);
+        if (!policy.HostLoopbackAllow) yield return ("network.ingress.hostLoopback", Network);
     }
 
     /// <summary>

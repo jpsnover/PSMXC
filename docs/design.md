@@ -419,6 +419,26 @@ Found by Policy while building t/8:
   program spawns a child between listing and signalling; no test showed a gap, and for the interactive `pwsh` REPL the
   target is the contained shell itself, so it is noted rather than closed. Windows does its own Ctrl+C handling through
   the pseudo console.
+- **D57 The isolation session backend takes almost no policy** (t/98, Policy; found by the human, p/3#47). MXC 1.3.0
+  accepts an `isolation_session` request only with **no filesystem paths at all, all network allowed with no rules, no
+  `ui` section, and `inheritDefaultEnv: true`** when variables are set. The module used to always send a `ui` section
+  and `inheritDefaultEnv: false`, so no policy could pass. Now: `Get-MxcBackend` reports `FileRules`, `DenyPaths`,
+  `NetworkRules` and `Ui` all false for it; `Enforcement` raises gaps on `filesystem.readonlyPaths`/`readwritePaths`/
+  `deniedPaths` (and the network fields), so a launch fails closed with `MxcPolicyNotEnforced`, or with
+  `-AllowUnenforced` fails with `MxcInvalidPolicy` naming the field — our error, before MXC's raw one. The request we
+  build for this backend omits `ui` (its restrictions stay gaps) and sets `inheritDefaultEnv: true`, layering our
+  filtered variables over the contained agent user's defaults, not the host's. **Consequence:** the backend itself runs
+  (tested, below), but our launch cmdlets require a granted working directory or server folder, which this backend will
+  not accept — so no cmdlet drives an actual workload under `isolation_session` today; it is a coarse, non-interactive,
+  grant-less isolation only. **Tested in a real session container** on this ARM64 machine: the module's grant-less
+  request activates and runs as another user with our filtered variables (Windows 19/0, Linux 5/0/14 skipped).
+  **The availability bit is stable and architecture-dependent:** the ARM64 executor reports
+  `isolationSessionAvailable: true` and activates (5 of 5); the x64 executor reports `false` and fails to activate
+  (HRESULT 0x800700c1, 5 of 5). The module picks the executor for the machine's architecture, so they agree here. From
+  reasoning, not tested: an x64 `MXC_EXEC_PATH` override, or an emulated x64 PowerShell, could make `Get-MxcBackend`
+  disagree with what a launch can actually do. **Latent fault (t/98, not fixed):** the request layers the host's
+  `LOCALAPPDATA` over the session user's own; harmless today because no cmdlet produces a runnable isolation_session
+  launch, to fix if one ever does.
 - **D27 No ReadyToRun builds in phase 0.** They would make the assemblies platform-specific. Revisit with measurements
   when packaging.
 

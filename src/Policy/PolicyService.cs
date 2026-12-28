@@ -155,6 +155,8 @@ internal sealed class MxcPolicyService : IMxcPolicyService
         if (backend != Backends.ProcessContainer && (policy.Capabilities.Count > 0 || policy.ExtensionJson.ContainsKey("processContainer")))
             throw PolicyValidator.Invalid(policy.Capabilities.Count > 0 ? "processContainer.capabilities" : "processContainer",
                 $"applies only to the Windows process container, not {backend}", policy);
+        if (backend == Backends.IsolationSession && Enforcement.SessionRefusals(policy).FirstOrDefault() is { Field: { } field } refused)
+            throw PolicyValidator.Invalid(field, refused.Reason, policy);
         if (process is not null) ValidateProcess(policy, process, platform);
         LaunchRules.RefuseWritableLinks(policy);
         // What is changed here depends on this machine's files, so it is not part of the policy or its hash.
@@ -164,7 +166,15 @@ internal sealed class MxcPolicyService : IMxcPolicyService
             request = request.Clone();
             request.DeniedPaths.AddRange(sockets);
         }
-        return PolicyJson.Write(PolicyJson.Document(request, process), indented: false);
+        var document = PolicyJson.Document(request, process);
+        if (backend == Backends.IsolationSession)
+        {
+            // MXC refuses any ui section here. What the policy restricts in it is an enforcement gap, as elsewhere.
+            document.Remove("ui");
+            // And it refuses variables unless they are added to those the agent user starts with, never the host's.
+            if (document["process"] is { } started) started["inheritDefaultEnv"] = true;
+        }
+        return PolicyJson.Write(document, indented: false);
     }
 
     private static void ValidateProcess(MxcPolicy policy, MxcProcessSpec process, MxcPlatform platform)

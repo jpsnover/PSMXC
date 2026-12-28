@@ -221,7 +221,8 @@ public sealed class GetMxcBackendCommand : MxcPolicyCmdlet
             Backends.Bubblewrap => (true, true, true, false, false, false, "No ingress or UI policy; network rules need slirp4netns and iptables."),
             Backends.Seatbelt => (true, true, false, false, true, false, "Untested. Network rules are default allow or deny only."),
             Backends.Lxc => (true, true, false, false, false, false, "Network and UI behaviour not verified."),
-            Backends.IsolationSession => (true, false, false, false, false, false, "Cannot restrict networking; non-interactive."),
+            Backends.IsolationSession => (false, false, false, false, false, false,
+                "No file rules, network restrictions or UI policy. This module cannot start commands or sessions in it, because a launch needs a granted working directory. Non-interactive."),
             _ => (true, false, false, false, false, false, "WSL container; TCP port mappings only. Availability is not probed."),
         };
         return new MxcBackendInfo
