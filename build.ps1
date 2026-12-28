@@ -43,7 +43,7 @@ try {
         if ($LASTEXITCODE) { throw "Build failed: $name" }
     }
     # A private stage per build, so a loaded DLL never blocks another build.
-    $stage = Join-Path $PSScriptRoot "out/stage/$([guid]::NewGuid().ToString('n').Substring(0, 8))/Microsoft.PowerShell.Mxc"
+    $stage = Join-Path $PSScriptRoot "out/stage/$([guid]::NewGuid().ToString('n').Substring(0, 8))/psmxc"
     $null = New-Item -ItemType Directory $stage -Force
     $exports = Import-PowerShellDataFile "$PSScriptRoot/module/exports.psd1"
     $built = $all | Where-Object { $_ -in $staged -and (Test-Path "$lib/$_/Microsoft.PowerShell.Mxc.$_.dll") }
@@ -57,13 +57,17 @@ try {
 finally { $mutex.ReleaseMutex(); $mutex.Dispose() }
 
 $manifest = @{
-    Path                 = "$stage/Microsoft.PowerShell.Mxc.psd1"
+    Path                 = "$stage/psmxc.psd1"
     GUID                 = '5a2f7a0e-6f0f-4b52-9b1c-3f1d1c0e7a51'
     ModuleVersion        = '0.1.0'
     Author               = 'PSMCX'
+    Copyright            = 'Copyright (c) Jeffrey Snover. Licensed under the MIT License.'
     Description          = 'Microsoft Execution Containers (MXC) as first-class PowerShell objects.'
     PowerShellVersion    = '7.4'
     CompatiblePSEditions = 'Core'
+    ProjectUri           = 'https://github.com/jpsnover/PSMXC'
+    LicenseUri           = 'https://github.com/jpsnover/PSMXC/blob/main/LICENSE'
+    Tags                 = @('MXC', 'ExecutionContainers', 'container', 'sandbox', 'isolation', 'security', 'Windows', 'Linux', 'macOS')
     NestedModules        = @($built | ForEach-Object { "Microsoft.PowerShell.Mxc.$_.dll" })
     CmdletsToExport      = @($built | ForEach-Object { $exports[$_] })
     FunctionsToExport    = @(); AliasesToExport = @(); VariablesToExport = @()

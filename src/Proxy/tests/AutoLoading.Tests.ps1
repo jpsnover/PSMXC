@@ -99,7 +99,7 @@ $global:seen = 0; $x = $ExecutionContext.InvokeCommand
 $x.PreCommandLookupAction = { $global:seen++ }; $mine = $x.PreCommandLookupAction
 Import-Module $module; $ours = $x.PreCommandLookupAction -ne $mine
 $global:seen = 0; $null = Get-Date; $during = $seen
-Remove-Module Microsoft.PowerShell.Mxc
+Remove-Module psmxc
 $ours; $during -gt 0; $x.PreCommandLookupAction -eq $mine; (Get-Command Import-Module).Source
 '@
         $r | Should -Be $true, $true, $true, 'Microsoft.PowerShell.Core'
@@ -124,14 +124,14 @@ try { Get-NoSuchThingAnywhere } catch { $_.FullyQualifiedErrorId }
 param($module)
 Import-Module $module; $x = $ExecutionContext.InvokeCommand; $global:ours = $x.PreCommandLookupAction
 $x.PreCommandLookupAction = { param($n, $e) $global:later++; $ours.Invoke($n, $e) }; $later1 = $x.PreCommandLookupAction
-Remove-Module Microsoft.PowerShell.Mxc
+Remove-Module psmxc
 $x.PreCommandLookupAction -eq $later1; (Get-Date) -is [datetime]
 '@ | Should -Be $true, $true
     }
     It 'is there again after our module is imported again' {
         Invoke-Fresh @'
 param($module)
-Import-Module $module; Import-Module $module -Force; Remove-Module Microsoft.PowerShell.Mxc; $null -eq $ExecutionContext.InvokeCommand.PreCommandLookupAction
+Import-Module $module; Import-Module $module -Force; Remove-Module psmxc; $null -eq $ExecutionContext.InvokeCommand.PreCommandLookupAction
 Import-Module $module; $null -ne $ExecutionContext.InvokeCommand.PreCommandLookupAction
 '@ | Should -Be $true, $true
     }

@@ -76,7 +76,7 @@ internal sealed class AutoLoading
     /// an alias of that name is the user's own choice and stays.
     /// </summary>
     private CommandInfo? OurInstall() => Exists("Install-PSResource", CommandTypes.Function | CommandTypes.Filter | CommandTypes.Alias) ? null
-        : First("Microsoft.PowerShell.Mxc\\Install-PSResource", CommandTypes.Cmdlet);
+        : First("psmxc\\Install-PSResource", CommandTypes.Cmdlet);
 
     private const CommandTypes InSession = CommandTypes.Function | CommandTypes.Filter | CommandTypes.Cmdlet | CommandTypes.Alias | CommandTypes.Configuration;
 

@@ -14,11 +14,11 @@ Describe 'Help' {
             foreach ($cmd in (& $f.FullName).Commands.Values) { foreach ($e in $cmd.Examples) { if ($e.NoRun) { "$($e.Code)".Replace("`r", '') } } }
         })
         # A copy of the module with this repository's help beside it, used in a child process so no file stays locked.
-        $copy = Join-Path $TestDrive Microsoft.PowerShell.Mxc
+        $copy = Join-Path $TestDrive psmxc
         Copy-Item -LiteralPath (Split-Path $env:MXC_TEST_MODULE) -Destination $copy -Recurse
         $null = New-Item -ItemType Directory "$copy/en-US" -Force
         Copy-Item "$PSScriptRoot/help/en-US/*" "$copy/en-US"
-        $facts = Invoke-MxcTestPwsh -TimeoutSeconds 120 -ArgumentList "$copy/Microsoft.PowerShell.Mxc.psd1", $names, (Join-Path $TestDrive examples), $noRun {
+        $facts = Invoke-MxcTestPwsh -TimeoutSeconds 120 -ArgumentList "$copy/psmxc.psd1", $names, (Join-Path $TestDrive examples), $noRun {
             param($psd1, $names, $root, $noRun)
             $PSStyle.OutputRendering = 'PlainText'
             Import-Module $psd1
@@ -26,7 +26,7 @@ Describe 'Help' {
             $store = [Microsoft.PowerShell.Mxc.MergeMxcPolicyCommand].Assembly.GetType('Microsoft.PowerShell.Mxc.PolicyStore', $true)
             $null = New-Item -ItemType Directory $root -Force
             foreach ($name in $names) {
-                $help = Get-Help "Microsoft.PowerShell.Mxc\$name" -Full; $i = 0
+                $help = Get-Help "psmxc\$name" -Full; $i = 0
                 $common = [Management.Automation.PSCmdlet]::CommonParameters + [Management.Automation.PSCmdlet]::OptionalCommonParameters
                 $results = foreach ($e in $help.examples.example) {
                     # NoRun examples launch, go interactive, or are platform-specific: shown and checked for presence, not run here.
@@ -49,7 +49,7 @@ Describe 'Help' {
                 [pscustomobject]@{
                     Name = $name; Synopsis = "$($help.Synopsis)".Trim(); Description = "$($help.description.Text)"; Examples = @($results)
                     # Read from the one result: Get-Help -Parameter takes over half a second a call on Linux.
-                    Undescribed = @((Get-Command "Microsoft.PowerShell.Mxc\$name").Parameters.Values | Where-Object { $_.Name -notin $common -and -not $_.Attributes.Where({ $_ -is [Parameter] -and $_.DontShow }) } | ForEach-Object Name |
+                    Undescribed = @((Get-Command "psmxc\$name").Parameters.Values | Where-Object { $_.Name -notin $common -and -not $_.Attributes.Where({ $_ -is [Parameter] -and $_.DontShow }) } | ForEach-Object Name |
                         Where-Object { $key = $_; -not "$(($help.parameters.parameter | Where-Object name -EQ $key).description.Text)" })
                 }
             }
@@ -57,7 +57,7 @@ Describe 'Help' {
         # NoRun examples are never executed, so nothing else catches a wrong parameter in them (every Launch example is NoRun).
         # Statically: each must parse, and wherever it calls one of our cmdlets the named parameters must exist unambiguously
         # and fit one parameter set. A deliberately broken snippet (SelfTest) proves the check actually rejects a bad parameter.
-        $noRunChecks = Invoke-MxcTestPwsh -TimeoutSeconds 120 -ArgumentList "$copy/Microsoft.PowerShell.Mxc.psd1", $names, $noRun {
+        $noRunChecks = Invoke-MxcTestPwsh -TimeoutSeconds 120 -ArgumentList "$copy/psmxc.psd1", $names, $noRun {
             param($psd1, $names, $noRun)
             Import-Module $psd1
             $ours = [Collections.Generic.HashSet[string]]::new([string[]]$names, [StringComparer]::OrdinalIgnoreCase)
@@ -69,7 +69,7 @@ Describe 'Help' {
                 foreach ($c in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)) {
                     $cname = $c.GetCommandName()
                     if (-not $cname -or -not $ours.Contains($cname)) { continue }
-                    $info = Get-Command "Microsoft.PowerShell.Mxc\$cname" -ErrorAction Ignore
+                    $info = Get-Command "psmxc\$cname" -ErrorAction Ignore
                     if (-not $info) { return "$cname is not a command" }
                     # What a built-in command takes only beside -MxcPolicy is not in its metadata; its class lists it.
                     $list = $info.ImplementingType.GetProperty('Added', [Reflection.BindingFlags]'Instance,NonPublic')

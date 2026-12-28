@@ -15,13 +15,13 @@ $script = @'
 set -e
 run=$1 src=$2 stage=$3 tests=$4 perf=$5
 mkdir -p "$run/repo" "$run/module"; trap 'rm -rf "$run"' EXIT
-cp -r "$stage" "$run/module/Microsoft.PowerShell.Mxc"
+cp -r "$stage" "$run/module/psmxc"
 cd "$src"; tar cf - --exclude=obj --exclude=bin tools tests src/*/tests | tar xf - -C "$run/repo"
 cd "$run/repo"; pwsh=/home/tester/tools/pwsh-7.7.1/pwsh
 export POWERSHELL_TELEMETRY_OPTOUT=1 RUN="$run" TESTS="$tests" PERF="$perf"
 $pwsh -NoProfile -Command '
   $t = ./tools/Get-Prerequisites.ps1 -ToolsPath /home/tester/tools
-  ./tools/Invoke-Tests.ps1 -ModulePath "$env:RUN/module/Microsoft.PowerShell.Mxc/Microsoft.PowerShell.Mxc.psd1" -MxcExec $t.MxcExec -Pester $t.Pester -MinimumPwsh $t.MinimumPwsh -Path $env:TESTS -Perf:($env:PERF -eq "perf")
+  ./tools/Invoke-Tests.ps1 -ModulePath "$env:RUN/module/psmxc/psmxc.psd1" -MxcExec $t.MxcExec -Pester $t.Pester -MinimumPwsh $t.MinimumPwsh -Path $env:TESTS -Perf:($env:PERF -eq "perf")
   exit $LASTEXITCODE'
 '@ -replace "`r"
 # The script goes through a file: quoting it on a wsl.exe command line is fragile.

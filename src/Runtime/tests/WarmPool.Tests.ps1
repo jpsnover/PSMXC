@@ -78,7 +78,7 @@ Describe 'Set-MxcWarmPool' {
 }
 
 Describe 'A PowerShell with a warm pool that ends' {
-    It 'leaves no container behind after <Name>' -ForEach @{ Name = 'exit'; End = 'exit 0' }, @{ Name = 'removing the module'; End = 'Remove-Module Microsoft.PowerShell.Mxc -Force; "removed"; Start-Sleep 30' }, @{ Name = 'a crash'; End = '"crash"; Start-Sleep 30' } {
+    It 'leaves no container behind after <Name>' -ForEach @{ Name = 'exit'; End = 'exit 0' }, @{ Name = 'removing the module'; End = 'Remove-Module psmxc -Force; "removed"; Start-Sleep 30' }, @{ Name = 'a crash'; End = '"crash"; Start-Sleep 30' } {
         $script = Join-Path (New-Work) pool.ps1; $out = Join-Path (New-Work) out.txt
         Set-Content $script @"
 . '$PSScriptRoot/Helpers.ps1'; function New-Work { (New-Item -ItemType Directory ('$TestDrive/' + [guid]::NewGuid().ToString('n').Substring(0, 6))).FullName }

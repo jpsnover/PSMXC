@@ -1,6 +1,6 @@
 # PSMXC: Microsoft Execution Containers for PowerShell
 
-`Microsoft.PowerShell.Mxc` is a PowerShell module that makes a
+`psmxc` is a PowerShell module that makes a
 [Microsoft Execution Containers (MXC)](https://github.com/microsoft/mxc) policy an ordinary PowerShell object, and uses
 it to run programs, script blocks, jobs, sessions and whole modules inside a container that the operating system
 enforces.

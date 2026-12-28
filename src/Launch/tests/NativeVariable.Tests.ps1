@@ -200,7 +200,7 @@ Import-Module $Module
 $policy = New-MxcPolicy -Name Handler -ForPowerShell | Add-MxcFileRule -ReadWrite (Get-Location).Path
 $global:PSNativeCommandMxcPolicy = $policy
 "with: $(pwsh -NoProfile -ExecutionPolicy Bypass -File $Reader $Secret) seen=$($global:seen -gt 0)"
-Remove-Module Microsoft.PowerShell.Mxc
+Remove-Module psmxc
 $global:seen = 0
 "without: $(pwsh -NoProfile -ExecutionPolicy Bypass -File $Reader $Secret) seen=$($global:seen -gt 0)"
 "same: $([object]::ReferenceEquals($ExecutionContext.InvokeCommand.PostCommandLookupAction, $mine))"

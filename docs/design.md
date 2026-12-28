@@ -596,6 +596,17 @@ Found by Policy while building t/8:
     even when the policy denies outbound traffic.
   - MXC reports process id 0; stop such a container by object or policy name.
   - Not verified: UDP, DNS under address rules, ingress, host loopback, concurrency beyond two, an ARM64 machine.
+- **D60 The published module name is `psmxc`, not the spec's `Microsoft.PowerShell.Mxc`** (the human's decision, p/3;
+  t/116). The spec (§ "A new module, `Microsoft.PowerShell.Mxc`") names the module after its namespace, but the public
+  PowerShell Gallery reserves the `Microsoft.*` prefix for Microsoft-owned packages, so a module named
+  `Microsoft.PowerShell.Mxc` cannot be published there. We therefore publish under **`psmxc`**: `build.ps1` stages the
+  manifest as `psmxc.psd1` in a `psmxc` folder, so `Import-Module`/`Install-Module` and `(Get-Command).ModuleName` all
+  read `psmxc`. The rename is **identity-only** — everything internal keeps the spec name: the component assemblies
+  (`Microsoft.PowerShell.Mxc.<Component>.dll`), the C# namespace `Microsoft.PowerShell.Mxc`, and the backflow protocol
+  source constant `HostCalls.OwnSource = "Microsoft.PowerShell.Mxc"` (D54) are unchanged, because that source is a
+  compiled control-channel label, not the manifest name. The one functional consequence is the module-qualified lookup
+  in `Proxy/AutoLoading.cs`, which must name `psmxc\Install-PSResource`; tests that assert the module name were updated
+  to `psmxc`. License is MIT (top-level `LICENSE`), with `ProjectUri`/`LicenseUri` pointing at the GitHub repo.
 - **D27 No ReadyToRun builds in phase 0.** They would make the assemblies platform-specific. Revisit with measurements
   when packaging. x64 timings are now under "Verified on x64"; no ReadyToRun build was measured, so this stands.
 

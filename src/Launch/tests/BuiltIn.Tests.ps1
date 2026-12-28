@@ -58,11 +58,11 @@ catch { `$seen.Add("threw `$(`$_.FullyQualifiedErrorId): `$(`$_.Exception.Messag
 
 Describe '<Name> without -MxcPolicy' -ForEach $commands {
     BeforeAll {
-        $proxy = Get-Command "Microsoft.PowerShell.Mxc\$Name"
+        $proxy = Get-Command "psmxc\$Name"
         $builtIn = Get-Command $Original
     }
     It 'is what the name finds' {
-        (Get-Command $Name).ModuleName | Should -Be 'Microsoft.PowerShell.Mxc'
+        (Get-Command $Name).ModuleName | Should -Be 'psmxc'
     }
     It 'has the built-in''s parameters, parameter sets, positions and aliases, and -MxcPolicy' {
         @(Get-Shape $proxy) -join "`n" | Should -BeExactly (@(Get-Shape $builtIn) -join "`n")
@@ -80,7 +80,7 @@ function Get-Shape { ${function:Get-Shape} }
 foreach (`$original in 'Microsoft.PowerShell.Management\Start-Process', 'Microsoft.PowerShell.Core\Start-Job',
         'Microsoft.PowerShell.Core\Invoke-Command', 'Microsoft.PowerShell.Core\New-PSSession', 'Microsoft.PowerShell.Core\Enter-PSSession') {
     `$name = `$original.Split('\')[1]
-    `$ours = Get-Command "Microsoft.PowerShell.Mxc\`$name"
+    `$ours = Get-Command "psmxc\`$name"
     `$differences = @(Compare-Object @(Get-Shape (Get-Command `$original)) @(Get-Shape `$ours) -CaseSensitive)
     "`$name differences=`$(`$differences.Count) policy=`$(`$ours.Parameters.ContainsKey('MxcPolicy')) `$(`$differences.InputObject -join '; ')"
 }
@@ -101,12 +101,12 @@ Import-Module '$quotedModule'
 `$null = Get-Location; Set-Location .
 (Get-Command Start-Process).ModuleName
 "@
-        $out | Should -Be 'Microsoft.PowerShell.Mxc'
+        $out | Should -Be 'psmxc'
     }
     It 'leaves the built-ins when the module is removed' {
         $out = & $pwshExe -NoProfile -NonInteractive -Command @"
 Import-Module '$quotedModule'
-Remove-Module Microsoft.PowerShell.Mxc
+Remove-Module psmxc
 (Get-Command Start-Process, Start-Job, Invoke-Command, New-PSSession, Enter-PSSession).ModuleName -join ','
 "@
         $out | Should -Be 'Microsoft.PowerShell.Management,Microsoft.PowerShell.Core,Microsoft.PowerShell.Core,Microsoft.PowerShell.Core,Microsoft.PowerShell.Core'

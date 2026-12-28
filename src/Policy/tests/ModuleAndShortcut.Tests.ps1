@@ -104,7 +104,7 @@ Describe 'The grant for the container-side assembly' {
         Get-ChildItem (Split-Path $env:MXC_TEST_MODULE) | Where-Object Name -ne container | Copy-Item -Destination $copy -Recurse
         function Get-CopyGrants([string] $Arguments) {
             & (Join-Path $PSHOME ($IsWindows ? 'pwsh.exe' : 'pwsh')) -NoProfile -Command "
-                Import-Module '$copy/Microsoft.PowerShell.Mxc.psd1'
+                Import-Module '$copy/psmxc.psd1'
                 (New-MxcPolicy $Arguments).ReadOnlyPaths"
         }
     }

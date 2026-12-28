@@ -62,7 +62,7 @@ public static class MxcServices
     public static T Get<T>() where T : class =>
         s_services.TryGetValue(typeof(T), out var s)
             ? (T)s
-            : throw new MxcException("MxcServiceMissing", $"No component provides {typeof(T).Name}. Import Microsoft.PowerShell.Mxc, not one of its assemblies.");
+            : throw new MxcException("MxcServiceMissing", $"No component provides {typeof(T).Name}. Import psmxc, not one of its assemblies.");
 }
 
 /// <summary>A folder whose files the host trusts, so no container may write there (docs/design.md D34).</summary>

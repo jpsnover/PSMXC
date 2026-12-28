@@ -1,6 +1,6 @@
 Describe 'Foundation' {
     It 'stages an importable module' {
-        (Import-Module $env:MXC_TEST_MODULE -PassThru).Name | Should -Be 'Microsoft.PowerShell.Mxc'
+        (Import-Module $env:MXC_TEST_MODULE -PassThru).Name | Should -Be 'psmxc'
     }
     It 'runs in an unpackaged pwsh, which MXC can contain' {
         $PSHOME | Should -Not -BeLike '*\WindowsApps\*'

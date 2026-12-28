@@ -63,7 +63,7 @@
             Synopsis = 'Installs resources as the original Install-PSResource does, and can prepare a module to run contained.'
             Description = 'Without -MxcPolicy this is Install-PSResource of the module Microsoft.PowerShell.PSResourceGet, which must be available. Its parameters come from the version of that module that is installed.',
                 'With -MxcPolicy the policy is checked first, and nothing is installed when it cannot be used. After the installation, a container reads each module that was named and a proxy for it is put in the cache. The first contained import under the same policy then starts no container. When only the proxy fails, the module stays installed and an error says so. Installing does not make later imports contained: import the module with -MxcPolicy too.',
-                'Once Microsoft.PowerShell.PSResourceGet is loaded, Get-Help and Get-Command show its cmdlet for the plain name, although a call still reaches this one. Use Microsoft.PowerShell.Mxc\Install-PSResource to see this help.'
+                'Once Microsoft.PowerShell.PSResourceGet is loaded, Get-Help and Get-Command show its cmdlet for the plain name, although a call still reaches this one. Use psmxc\Install-PSResource to see this help.'
             Parameters = @{
                 Name         = 'Names of the resources to install.'
                 Version      = 'The version to install, or a NuGet version range.'

@@ -131,7 +131,7 @@ Describe 'Which Install-PSResource runs' {
         Install-PSResource | Should -Be mine
     }
     It 'is the original again after our module is removed' {
-        $r = & ([Environment]::ProcessPath) -NoProfile -NonInteractive -Command "Microsoft.PowerShell.Core\Import-Module '$env:MXC_TEST_MODULE'; Import-Module Microsoft.PowerShell.PSResourceGet; Remove-Module Microsoft.PowerShell.Mxc; (Get-Command Install-PSResource).Source; try { Install-PSResource x -MxcPolicy y } catch { `$_.FullyQualifiedErrorId }"
+        $r = & ([Environment]::ProcessPath) -NoProfile -NonInteractive -Command "Microsoft.PowerShell.Core\Import-Module '$env:MXC_TEST_MODULE'; Import-Module Microsoft.PowerShell.PSResourceGet; Remove-Module psmxc; (Get-Command Install-PSResource).Source; try { Install-PSResource x -MxcPolicy y } catch { `$_.FullyQualifiedErrorId }"
         $r | Should -Be 'Microsoft.PowerShell.PSResourceGet', 'NamedParameterNotFound,StandIn.Install'
     }
 }
@@ -151,7 +151,7 @@ function Show($c) {
 }
 $original = Get-Command Microsoft.PowerShell.PSResourceGet\Install-PSResource
 Import-Module $Module
-$ours = Get-Command Microsoft.PowerShell.Mxc\Install-PSResource
+$ours = Get-Command psmxc\Install-PSResource
 "$($ours.Parameters.ContainsKey('MxcPolicy'))"; "$($original.Version)"
 $a = @(Show $original); $b = @(Show $ours); "$($a.Count -gt 40)"
 # In order, once the one line is gone that may differ.

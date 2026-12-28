@@ -116,7 +116,7 @@ internal sealed class MxcCommandLookup
         try
         {
             ScriptBlock.Create("$Host.UI.WriteWarningLine($args[0])").InvokeReturnAsIs(MxcTerminalText.Output(
-                $"The command lookup handler that was set before Microsoft.PowerShell.Mxc was imported failed at '{command}': " +
+                $"The command lookup handler that was set before psmxc was imported failed at '{command}': " +
                 $"{failure.Message} Containment goes on without it. Fix or remove that $ExecutionContext.InvokeCommand." +
                 "PostCommandLookupAction. This is said once."));
         }
