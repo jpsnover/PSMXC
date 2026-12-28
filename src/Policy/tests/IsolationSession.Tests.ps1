@@ -17,9 +17,15 @@ BeforeAll {
         $p.UiDisable = $false; $p.UiInjection = $true; $p.Clipboard = 'All'
         $p
     }
-    function New-Spec {
-        $environment = [Collections.Generic.Dictionary[string, string]]::new()
-        $filtered = $Service.FilterEnvironment((New-MxcPolicy), $environment)
+    function New-Environment([Collections.IDictionary] $From) {
+        $environment = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($k in $From.Keys) { $environment[$k] = $From[$k] }
+        , $environment
+    }
+    # The variables are filtered as a launch filters them, by the policy of the session container.
+    function New-Spec([Collections.IDictionary] $From = @{}) {
+        $filtered = $Service.FilterEnvironment((New-OpenPolicy), (New-Environment $From))
+        $environment = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
         foreach ($k in $filtered.Keys) { $environment[$k] = $filtered[$k] }
         # No working directory: the backend takes no grant that could cover one.
         [Microsoft.PowerShell.Mxc.MxcProcessSpec]::new('cmd.exe /c exit 0', [NullString]::Value, $environment, 60000)
@@ -47,6 +53,40 @@ Describe 'What the module says about a session container' {
     }
 }
 
+Describe 'The variables of a session container, which runs as another user' {
+    BeforeAll {
+        $platform = [Microsoft.PowerShell.Mxc.MergeMxcPolicyCommand].Assembly.GetType('Microsoft.PowerShell.Mxc.MxcPlatform', $true)
+        $filter = $Service.GetType().GetMethods([Reflection.BindingFlags]'NonPublic,Static') |
+            Where-Object { $_.Name -eq 'FilterEnvironment' }
+        # A pretended Windows host, so this is checked on every OS.
+        $machine = @{
+            SystemRoot = 'C:\Windows'; LOCALAPPDATA = 'C:\Users\me\AppData\Local'; APPDATA = 'C:\Users\me\AppData\Roaming'
+            USERPROFILE = 'C:\Users\me'; HOMEPATH = '\Users\me'; TEMP = 'C:\Users\me\Temp'; TMP = 'C:\Users\me\Temp'
+            Path = 'C:\Users\me\bin'; UserName = 'me'; USERDOMAIN = 'BOX'; USERDOMAIN_ROAMINGPROFILE = 'BOX'
+            HOMESHARE = '\\server\me'; LOGONSERVER = '\\BOX'; OneDrive = 'C:\Users\me\OneDrive'
+            OneDriveConsumer = 'C:\Users\me\OneDrive'
+        }
+        function Get-Filtered($Policy, $Environment) {
+            $lookup = [Func[string, string]] { param($name) $machine[$name] }
+            $filter.Invoke($null, @($Policy.psobject.BaseObject, (New-Environment $Environment),
+                    [Enum]::Parse($platform, 'Windows'), $lookup))
+        }
+    }
+    It 'are none of the host''s own that say where things are or who the user is, and nothing is added' {
+        $result = Get-Filtered (New-OpenPolicy) ($machine + @{ GREETING = 'hello' })
+        @($result.Keys) | Should -Be @('GREETING')
+        @((Get-Filtered (New-OpenPolicy) @{}).Keys) | Should -BeNullOrEmpty
+    }
+    It 'include such a variable when its value is not the host''s own' {
+        $given = @{ USERNAME = 'someone'; TEMP = 'D:\scratch'; OneDrive = 'D:\shared'; LOCALAPPDATA = $machine.LOCALAPPDATA }
+        @((Get-Filtered (New-OpenPolicy) $given).Keys | Sort-Object) | Should -Be 'OneDrive', 'TEMP', 'USERNAME'
+    }
+    It 'are not thinned that way for a process container, which runs as the host''s user' {
+        $result = Get-Filtered (New-MxcPolicy -Containment ProcessContainer) $machine
+        @($result.Keys).Count | Should -Be $machine.Count
+    }
+}
+
 Describe 'A session container request (Windows: the backend exists only there)' {
     BeforeAll {
         if (-not $IsWindows) { return }
@@ -65,19 +105,40 @@ Describe 'A session container request (Windows: the backend exists only there)' 
         $check = Test-WithMxc $json
         $check.Code | Should -Be 0 -Because $check.Text
     }
+    It 'needs neither SYSTEMROOT nor LOCALAPPDATA in the request (Windows)' -Skip:(-not $IsWindows) {
+        $spec = [Microsoft.PowerShell.Mxc.MxcProcessSpec]::new('cmd.exe /c exit 0', [NullString]::Value, (New-Environment @{}), 60000)
+        $json = $Service.ToMxcJson((New-OpenPolicy), $spec)
+        $request = ConvertTo-Hashtable $json
+        @($request.process.env).Count | Should -Be 0
+        $request.process.inheritDefaultEnv | Should -BeTrue
+        $check = Test-WithMxc $json
+        $check.Code | Should -Be 0 -Because $check.Text
+    }
     It 'runs as another user, with the variables given and none of the host''s own (Windows with session containers)' -Skip:(-not $hasSessions) {
-        $spec = New-Spec
+        # This machine's whole environment, as a launch would have it.
+        $spec = New-Spec ([Environment]::GetEnvironmentVariables())
         $spec.Environment['MXC_GIVEN'] = 'GIVEN-VALUE'
         $env:MXC_HOST_ONLY = 'HOST-ONLY-VALUE'
-        $json = $Service.ToMxcJson((New-OpenPolicy), $spec) -replace 'cmd\.exe /c exit 0', 'cmd.exe /c whoami & set & echo RAN-TO-END'
+        # Only these are printed: what else the policy lets through must not get into a log.
+        $show = 'USER', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'HOMEPATH', 'OneDrive', 'MXC_GIVEN', 'MXC_HOST' |
+            ForEach-Object { "set $_" }
+        $command = "cmd.exe /c whoami & $($show -join ' & ') & echo RAN-TO-END"
+        $json = $Service.ToMxcJson((New-OpenPolicy), $spec) -replace 'cmd\.exe /c exit 0', $command
         $file = Join-Path $root 'run.json'
         Set-Content $file $json
-        $out = & $env:MXC_EXEC_PATH --config $file 2>&1 | Out-String
+        try { $out = & $env:MXC_EXEC_PATH --config $file 2>&1 | Out-String }
+        finally { Remove-Item $file }
         $LASTEXITCODE | Should -Be 0 -Because $out
         $out | Should -Match 'RAN-TO-END'
         $out | Should -Match 'MXC_GIVEN=GIVEN-VALUE'
         $out | Should -Not -Match 'HOST-ONLY-VALUE'
-        $out | Should -Not -Match ([regex]::Escape((whoami)))
+        foreach ($name in 'USERNAME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP') { $out | Should -Match "(?m)^$name=." }
+        # whoami is found without the host's PATH, and names the user that the variables name.
+        $session = [regex]::Match($out, '(?m)^USERNAME=([^\r\n]+)').Groups[1].Value
+        $out | Should -Match "(?m)^[^=\r\n]+\\$([regex]::Escape($session))\r?`$"
+        $out | Should -Not -Match ([regex]::Escape($env:USERPROFILE))
+        # The host's user name as a whole value or a whole part of a path.
+        $out | Should -Not -Match "(?m)(\\|=)$([regex]::Escape([Environment]::UserName))(?=\\|\r?`$)"
     }
     It 'leaves UI restrictions out of the request and reports them as gaps (Windows)' -Skip:(-not $IsWindows) {
         $p = New-OpenPolicy

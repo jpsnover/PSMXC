@@ -244,7 +244,7 @@ internal sealed class MxcPolicyService : IMxcPolicyService
                 throw PolicyValidator.Invalid("process.env", $"'{name}' is not a usable variable", policy,
                     next: "Remove that variable from the environment, or deny it with Set-MxcEnvironmentRule -Deny.");
         }
-        if (Backends.PlatformOf(backend) == MxcPlatform.Windows && backend is not (Backends.Wslc or Backends.MicroVm))
+        if (Backends.PlatformOf(backend) == MxcPlatform.Windows && backend is not (Backends.Wslc or Backends.MicroVm or Backends.IsolationSession))
         {
             var missing = new[] { "SYSTEMROOT", "LOCALAPPDATA" }
                 .Where(n => !process.Environment.Keys.Contains(n, StringComparer.OrdinalIgnoreCase)).ToList();
@@ -283,6 +283,10 @@ internal sealed class MxcPolicyService : IMxcPolicyService
         "CommonProgramFiles(x86)", "CommonProgramW6432",
     };
 
+    // And who the user is, which a session container has of its own. So are the OneDrive* folders.
+    private static readonly string[] s_windowsUser =
+        { "USERNAME", "USERDOMAIN", "USERDOMAIN_ROAMINGPROFILE", "HOMESHARE", "LOGONSERVER" };
+
     public IReadOnlyDictionary<string, string> FilterEnvironment(MxcPolicy policy, IReadOnlyDictionary<string, string> environment) =>
         FilterEnvironment(policy, environment, Backends.Current, Environment.GetEnvironmentVariable);
 
@@ -305,11 +309,17 @@ internal sealed class MxcPolicyService : IMxcPolicyService
             if (allow.Any(p => p.IsMatch(name)) && !deny.Any(p => p.IsMatch(name))) result[name] = value;
         }
 
-        if (platform == MxcPlatform.Windows && Backends.Resolve(policy.Containment, platform) is Backends.Wslc or Backends.MicroVm)
+        var other = platform == MxcPlatform.Windows ? Backends.Resolve(policy.Containment, platform) : null;
+        if (other is Backends.Wslc or Backends.MicroVm or Backends.IsolationSession)
         {
-            // A Linux container has no use for what says where things are on Windows, and Windows' PATH would leave it
-            // finding no command. A value that is not the host's was asked for, and stays.
-            foreach (var name in s_windowsPlaces)
+            // Neither a Linux container nor another user has a use for what says where things are here: Windows' PATH
+            // would leave the one finding no command, and the host's profile folders would replace the other's own.
+            // Nothing is added. A value that is not the host's was asked for, and stays.
+            IEnumerable<string> hosts = s_windowsPlaces;
+            if (other == Backends.IsolationSession)
+                hosts = hosts.Concat(s_windowsUser)
+                    .Concat(result.Keys.Where(n => n.StartsWith("OneDrive", StringComparison.OrdinalIgnoreCase)));
+            foreach (var name in hosts.ToList())
                 if (result.TryGetValue(name, out var value) && value == host(name)) result.Remove(name);
             return result;
         }

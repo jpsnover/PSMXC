@@ -104,7 +104,7 @@ public interface IMxcPolicyService
     /// <summary>Stable SHA-256 hex over the MXC document and sidecar; ignores Name and rule order.</summary>
     string GetHash(MxcPolicy policy);
     IReadOnlyList<MxcEnforcementGap> GetEnforcementGaps(MxcPolicy policy);
-    /// <summary>Applies the sidecar filter and always includes what the platform backend requires (Windows: SYSTEMROOT, LOCALAPPDATA).</summary>
+    /// <summary>Applies the sidecar filter and adds what the backend requires (Windows process container: SYSTEMROOT, LOCALAPPDATA; macOS and Linux: PATH, HOME). For wslc, microvm and isolation_session on Windows nothing is added, and the host's own values of the variables that say where things are (for isolation_session also who the user is) are removed.</summary>
     IReadOnlyDictionary<string, string> FilterEnvironment(MxcPolicy policy, IReadOnlyDictionary<string, string> environment);
     bool IsPathGranted(MxcPolicy policy, string fullPath, bool write);
     /// <summary>

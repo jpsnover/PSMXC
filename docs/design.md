@@ -489,9 +489,11 @@ Found by Policy while building t/8:
   (HRESULT 0x800700c1, 5 of 5). The module picks the executor for the machine's architecture, so they agree here. From
   reasoning, not tested: an x64 `MXC_EXEC_PATH` override, or an emulated x64 PowerShell, could make `Get-MxcBackend`
   disagree with what a launch can actually do. (The x64 result above is the x64 executor run on the ARM64 machine. On a
-  native x64 machine the same executor reports `true`, and the session-container tests pass: see "Verified on x64".) **Latent fault (t/98, not fixed):** the request layers the host's
-  `LOCALAPPDATA` over the session user's own; harmless today because no cmdlet produces a runnable isolation_session
-  launch, to fix if one ever does.
+  native x64 machine the same executor reports `true`, and the session-container tests pass: see "Verified on x64".) **Environment (t/122, fixed):** the session user has its own profile, so for this backend `FilterEnvironment` adds no
+  variables and drops the host's own values of the location and user variables (`LOCALAPPDATA`, `USERPROFILE`,
+  `USERNAME`, ...), and `ValidateProcess` does not require `SYSTEMROOT`/`LOCALAPPDATA`. A host value given to MXC
+  overrides the session user's own; without it MXC supplies its own (checked on real MXC, ARM64). Other allowed
+  variables pass through, including any whose value names a host folder.
 - **D58 The WSL container backend (wslc) works and enforces, verified on real MXC 1.3.0** (t/96; coordinator
   feasibility then Policy's real-container variants on Windows ARM64, t/101 — Policy's findings are authoritative and
   correct two coordinator over-claims, noted below). wslc runs an OCI image as a WSL2 container. Verified create-and-run
