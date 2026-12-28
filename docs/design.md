@@ -439,6 +439,55 @@ Found by Policy while building t/8:
   disagree with what a launch can actually do. **Latent fault (t/98, not fixed):** the request layers the host's
   `LOCALAPPDATA` over the session user's own; harmless today because no cmdlet produces a runnable isolation_session
   launch, to fix if one ever does.
+- **D58 The WSL container backend (wslc) works and enforces, verified on real MXC 1.3.0** (t/96; coordinator
+  feasibility then Policy's real-container variants on Windows ARM64, t/101 — Policy's findings are authoritative and
+  correct two coordinator over-claims, noted below). wslc runs an OCI image as a WSL2 container. Verified create-and-run
+  with a cached `alpine:latest`: a command ran as `root` in an `aarch64` WSL2 container and the container was torn down
+  (`lifecycle.destroyOnExit` default true; no leftover distro).
+  - **cwd:** `process.cwd` must be a **host Windows drive path**, mapped to `/mnt/<drive>` (`C:\…\out` →
+    `/mnt/c/…/out`); relative, drive-relative, UNC and in-container paths are rejected by the one-shot surface. An
+    absolute in-container cwd needs the state-aware lifecycle (D48).
+  - **Filesystem is confined by default.** Policy reproduced (4 variants) that **nothing from the host is mounted
+    without a grant** — an ungranted cwd is just an empty folder in the container, and host paths outside any grant are
+    not readable. (Corrects an earlier coordinator claim that "no file rules exposes all of `/mnt/c`": `ls /mnt/c`
+    listing the bare mount point was misread as access; `C:\Windows` was in fact not listable and `hosts` not readable
+    with no grant.) Grants (`readwritePaths`/`readonlyPaths`) **are** enforced. So a grant-less wslc policy is *not*
+    unconfined and must **not** be specially refused on that basis.
+  - **Containment hole (fixed in t/101):** a read-only rule inside a read-write grant is **not** enforced when
+    the parent is spelled differently (`C:\w` rw, `C:\W\keep` ro) or reached through a junction — the host file was
+    overwritten. Fix: respell a read-only rule to the grant's spelling, and refuse the junction case. (Same family as
+    D42/the Windows case rules.) **A missing grant path is created on the host.**
+  - **UI:** MXC refuses **any** `ui` section for wslc, and the module always wrote one, so every wslc launch failed.
+    The module must omit the `ui` section (as for isolation_session, D57). A wslc Linux container has no Windows UI
+    surface (like bubblewrap, D19), so UI restrictions are enforcement gaps (fail closed unless `-AllowUnenforced`);
+    `New-MxcPolicy -Containment Wslc` writes UI **unrestricted** (disable=false, clipboard=all, injection=true) so a
+    default policy states what is in force and launches, while an explicit UI restriction still gaps (decision p/4#55).
+  - **Network:** TCP IPv4 egress CIDR allow/deny **is** enforced (built-in proxy), and hostLoopback is enforced; ingress
+    `allow` has no effect; allow rules must be `tcp`; IPv6 rules are refused. So `NetworkRules` is true for TCP-IPv4
+    egress, ingress is limited. **DenyPaths=false** (MXC refuses a deny nested under a grant).
+  - **Image pull is fail-closed:** MXC refuses to pull an uncached image when egress default is deny (the pull would
+    reach the registry outside the declared policy); warm with `wxc-exec --setup-wslc --image <ref>` (fills
+    `%TEMP%\mxc-wslc-sessions`), set `wslc.imageTarPath`, or allow egress. **Image-store poisoning:** anything that can
+    write `%TEMP%\mxc-wslc-sessions` could swap the image a later wslc launch runs with that policy's grants, so the
+    store is registered as a trusted host folder once it exists — a `%TEMP%` grant that covers it is then refused
+    (decision p/4#55).
+  - **Availability:** no probe bit (`--probe` reports only process container, isolation session, hyperlight), so it is
+    inferred from WSL2-present + image-cached (human-approved, p/3#56): `Get-MxcBackend` reports true with `wslc.exe`
+    and a pulled image in the store, `null` (unknown) with no store, false otherwise or off Windows (t/101).
+  - `WslcConfig`: `image` (default `alpine:latest`), `storagePath`, `targetOs` (linux only), `cpuCount`, `memoryMb`,
+    `gpu`, `imageTarPath`, `portMappings` (TCP only); set via `Set-MxcWslcConfig` (t/101). Contained pwsh **sessions**
+    need `pwsh` inside the image — Microsoft's `mcr.microsoft.com/powershell` (p/3#56), and `-ForPowerShell` on wslc
+    selects that image and skips the (useless) host-pwsh grant; untested until the session lifecycle lands (t/103),
+    needs an arm64 variant on this box. macOS has no wslc; Linux uses bubblewrap.
+  - **Implemented (t/101) and its deviations:** availability is true with `wslc.exe` + a pulled image in the store,
+    `null` with no store, false otherwise/off-Windows. The request sends the image's own environment (host `PATH`/`TEMP`
+    not passed — the host PATH leaves no command findable), and grants/cwd with their **on-disk spelling** (t/102/t/103
+    must read container paths from the request JSON, not the policy; cwd must be under a grant by that spelling). A grant
+    on a **missing** path only warns, and only in `Test-MxcPolicy`; a launch creates the folder on the host. Because
+    MXC reads wslc JSON with no `ui` as UI-disabled, an **exported** wslc policy carries a `ui` section (which
+    `wxc-exec` refuses) and the module strips it at launch; a raw no-`ui` policy needs `-AllowUnenforced`. Port mappings
+    are accepted even with ingress `deny` (asked for by name). Not tested: GPU, traffic through a port mapping,
+    `imageTarPath` loading, any image but alpine.
 - **D27 No ReadyToRun builds in phase 0.** They would make the assemblies platform-specific. Revisit with measurements
   when packaging.
 

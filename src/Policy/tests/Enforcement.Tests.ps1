@@ -42,9 +42,13 @@ Describe 'Test-MxcPolicy: what each backend will not enforce' {
             $gaps | Should -Contain $field
         }
     }
-    It 'reports UI and network gaps for WSL containers and LXC' -ForEach @(@{ Backend = 'Wslc' }, @{ Backend = 'Lxc' }) {
+    It 'reports UI and network gaps for <Backend>' -ForEach @(
+        # WSL containers enforce TCP rules; the allow rule here names no protocol.
+        @{ Backend = 'Wslc'; Network = 'network.egress.allow' }
+        @{ Backend = 'Lxc'; Network = 'network.egress' }
+    ) {
         $gaps = Get-Gaps (New-Everything) $Backend
-        $gaps | Should -Contain 'network.egress'
+        $gaps | Should -Contain $Network
         $gaps | Should -Contain 'ui.clipboard'
     }
     It 'reports a section that belongs to another backend' {

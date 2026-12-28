@@ -30,7 +30,10 @@ public sealed class MxcPolicyModuleInitializer : IModuleAssemblyInitializer
                 return search.Missing.Contains(program) ? search.Beyond : Enumerable.Empty<string>();
             });
         }
-        MxcHostFolders.Register("the per-user policy store", () => PolicyStore.Root(MxcPolicyScope.CurrentUser));
+        // Where later WSL containers get their image from, which they run with their own policy's grants.
+        MxcHostFolders.Register("the WSL container image store", () =>
+            OperatingSystem.IsWindows() && Directory.Exists(WslcRules.DefaultStore) ? WslcRules.DefaultStore : null);
+        MxcHostFolders.Register("the per-user policy store",() => PolicyStore.Root(MxcPolicyScope.CurrentUser));
         MxcHostFolders.Register("the per-machine policy store", () => PolicyStore.Root(MxcPolicyScope.AllUsers));
     }
 }
@@ -157,10 +160,20 @@ internal sealed class MxcPolicyService : IMxcPolicyService
                 $"applies only to the Windows process container, not {backend}", policy);
         if (backend == Backends.IsolationSession && Enforcement.SessionRefusals(policy).FirstOrDefault() is { Field: { } field } refused)
             throw PolicyValidator.Invalid(field, refused.Reason, policy);
-        if (process is not null) ValidateProcess(policy, process, platform);
+        if (backend == Backends.Wslc && WslcRules.Refusals(policy, local: true).FirstOrDefault() is { Field: { } wslField } wsl)
+            throw PolicyValidator.Invalid(wslField, wsl.Reason, policy);
+        if (process is not null) ValidateProcess(policy, process, backend);
         LaunchRules.RefuseWritableLinks(policy);
         // What is changed here depends on this machine's files, so it is not part of the policy or its hash.
         var request = LaunchRules.WithoutRepeatedGrants(policy);
+        if (backend == Backends.Wslc)
+        {
+            request = request.Clone();
+            Respell(request.ReadOnlyPaths);
+            Respell(request.ReadWritePaths);
+            if (!string.IsNullOrEmpty(process?.WorkingDirectory) && PathRules.Problem(process.WorkingDirectory, out var folder, allowRoot: true) is null)
+                process = process with { WorkingDirectory = WslcRules.DiskSpelling(folder) };
+        }
         if (DisplaySockets.Analyze(policy).Deny is { Count: > 0 } sockets)
         {
             request = request.Clone();
@@ -174,16 +187,32 @@ internal sealed class MxcPolicyService : IMxcPolicyService
             // And it refuses variables unless they are added to those the agent user starts with, never the host's.
             if (document["process"] is { } started) started["inheritDefaultEnv"] = true;
         }
+        if (backend == Backends.Wslc)
+        {
+            // As above: MXC refuses the section, and what it restricts is an enforcement gap.
+            document.Remove("ui");
+            // The image's own PATH and HOME, without which no command is found. Nothing of the host's is added.
+            if (document["process"] is { } started) started["inheritDefaultEnv"] = true;
+        }
         return PolicyJson.Write(document, indented: false);
     }
 
-    private static void ValidateProcess(MxcPolicy policy, MxcProcessSpec process, MxcPlatform platform)
+    private static void Respell(List<string> paths)
+    {
+        for (var i = 0; i < paths.Count; i++)
+            if (PathRules.Problem(paths[i], out var normalized, allowRoot: true) is null)
+                paths[i] = WslcRules.DiskSpelling(normalized);
+    }
+
+    private static void ValidateProcess(MxcPolicy policy, MxcProcessSpec process, string backend)
     {
         if (string.IsNullOrWhiteSpace(process.CommandLine) || process.CommandLine.Contains('\0'))
             throw PolicyValidator.Invalid("process.commandLine", "is empty or has a null character", policy);
         if (!string.IsNullOrEmpty(process.WorkingDirectory))
         {
-            var problem = PathRules.Problem(process.WorkingDirectory, out _, allowRoot: true);
+            var problem = backend == Backends.Wslc
+                ? WslcRules.WorkingDirectoryProblem(policy, process.WorkingDirectory)
+                : PathRules.Problem(process.WorkingDirectory, out _, allowRoot: true);
             if (problem is not null) throw PolicyValidator.Invalid("process.cwd", $"'{process.WorkingDirectory}' {problem}", policy);
         }
         if (process.TimeoutMilliseconds < 0) throw PolicyValidator.Invalid("process.timeout", "is negative", policy);
@@ -192,7 +221,7 @@ internal sealed class MxcPolicyService : IMxcPolicyService
             if (name.Length == 0 || name.Contains('=') || name.Contains('\0') || value is null || value.Contains('\0'))
                 throw PolicyValidator.Invalid("process.env", $"'{name}' is not a usable variable", policy);
         }
-        if (platform == MxcPlatform.Windows)
+        if (Backends.PlatformOf(backend) == MxcPlatform.Windows && backend != Backends.Wslc)
         {
             var missing = new[] { "SYSTEMROOT", "LOCALAPPDATA" }
                 .Where(n => !process.Environment.Keys.Contains(n, StringComparer.OrdinalIgnoreCase)).ToList();
@@ -222,6 +251,14 @@ internal sealed class MxcPolicyService : IMxcPolicyService
         return gaps;
     }
 
+    private static readonly string[] s_windowsPlaces =
+    {
+        "PATH", "PATHEXT", "HOME", "HOMEDRIVE", "HOMEPATH", "TEMP", "TMP", "TMPDIR", "PSModulePath", "ComSpec", "OS",
+        "SystemRoot", "SystemDrive", "windir", "DriverData", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "ALLUSERSPROFILE",
+        "PUBLIC", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles",
+        "CommonProgramFiles(x86)", "CommonProgramW6432",
+    };
+
     public IReadOnlyDictionary<string, string> FilterEnvironment(MxcPolicy policy, IReadOnlyDictionary<string, string> environment) =>
         FilterEnvironment(policy, environment, Backends.Current, Environment.GetEnvironmentVariable);
 
@@ -242,6 +279,15 @@ internal sealed class MxcPolicyService : IMxcPolicyService
             // Names starting with '=' are Windows' hidden per-drive directories.
             if (name.Length == 0 || name.Contains('=') || name.Contains('\0') || value is null || value.Contains('\0')) continue;
             if (allow.Any(p => p.IsMatch(name)) && !deny.Any(p => p.IsMatch(name))) result[name] = value;
+        }
+
+        if (platform == MxcPlatform.Windows && Backends.Resolve(policy.Containment, platform) == Backends.Wslc)
+        {
+            // A Linux container has no use for what says where things are on Windows, and Windows' PATH would leave it
+            // finding no command. A value that is not the host's was asked for, and stays.
+            foreach (var name in s_windowsPlaces)
+                if (result.TryGetValue(name, out var value) && value == host(name)) result.Remove(name);
+            return result;
         }
 
         foreach (var name in platform == MxcPlatform.Windows ? new[] { "SYSTEMROOT", "LOCALAPPDATA" } : new[] { "PATH", "HOME" })

@@ -39,6 +39,7 @@ or fidelity claim is covered only by a test in a real container.
 | POL-22 | Sections we do not model survive a round trip | covered | `src/Policy/tests/Model.Tests.ps1` :: `round-trips everything, including sections this module does not model` |
 | POL-23 | The spec's `BuildTools` example builds the JSON document it shows, apart from `ui.disable` (D2) and the read grant of the module's `container` folder (D20) | covered | `src/Policy/tests/Model.Tests.ps1` :: `writes exactly the JSON document the specification shows for it` |
 | POL-24 | Default grants are narrow: `ingress.hostLoopback` and `clipboard` stay closed unless asked for | covered | `tests/Policy.Defaults.Tests.ps1` :: `keeps loopback and the clipboard closed when -ForPowerShell opens what pwsh needs` |
+| POL-25 | `Set-MxcWslcConfig` sets the wslc section of a WSL container policy (image, limits, ports, image store) in a new policy, changes only what is given, and refuses another backend's policy (D58) | covered | `src/Policy/tests/Wslc.Tests.ps1` :: `sets every setting, through the MXC file and back`; `src/Policy/tests/Wslc.Tests.ps1` :: `changes only what is given, in a new policy`; `src/Policy/tests/Wslc.Tests.ps1` :: `refuses <Name>` |
 
 ## Learning
 

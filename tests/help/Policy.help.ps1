@@ -10,11 +10,11 @@
     Commands = [ordered]@{
         'New-MxcPolicy' = @{
             Synopsis = 'Creates an MXC policy.'
-            Description = 'Creates a policy that grants nothing: no files beyond what the backend always allows, no network and no user interface.', 'Add rules by piping the policy to Add-MxcFileRule, Add-MxcNetworkRule, Set-MxcUiRule and Set-MxcEnvironmentRule. -ForPowerShell and -ForModule add the rules that pwsh or a module needs to start.'
+            Description = 'Creates a policy that grants nothing: no files beyond what the backend always allows, no network and no user interface.', 'Add rules by piping the policy to Add-MxcFileRule, Add-MxcNetworkRule, Set-MxcUiRule and Set-MxcEnvironmentRule. -ForPowerShell and -ForModule add the rules that pwsh or a module needs to start.', 'With -Containment Wslc, a Linux container in WSL, the policy asks for no user-interface restriction, because that backend cannot apply one. Set-MxcWslcConfig sets its image, limits and ports.'
             Parameters = @{
                 Name = 'A name for the policy. Register-MxcPolicy and Export-MxcPolicy use it.'
                 Containment = 'The kind of container. Process, the default, means the process container of this OS: ProcessContainer on Windows, Bubblewrap on Linux and Seatbelt on macOS.'
-                ForPowerShell = 'Grants read access to the folder of the pwsh that runs in the container, and allows a user interface, because pwsh cannot start without it. The clipboard and input injection stay closed.'
+                ForPowerShell = 'Grants read access to the folder of the pwsh that runs in the container, and allows a user interface, because pwsh cannot start without it. The clipboard and input injection stay closed. With -Containment Wslc it names an image that has pwsh instead of granting the folder of a pwsh on this computer.'
                 ForModule = 'Names or paths of modules. Grants read access to each module and to the modules its manifest requires. No code of the module runs. A user interface is allowed, as with -ForPowerShell.'
             }
             Examples = @(
@@ -85,6 +85,25 @@
                 @{ Title = 'Pass only a few variables'; Code = '$policy | Set-MxcEnvironmentRule -Allow PATH, HOME, ''BUILD_*'''; Remarks = 'The deny list still applies, so BUILD_TOKEN does not enter.' }
             )
             Links = 'New-MxcPolicy'
+        }
+        'Set-MxcWslcConfig' = @{
+            Synopsis = 'Sets the image, limits and ports of a WSL container policy.'
+            Description = 'Changes the wslc section of a policy made with New-MxcPolicy -Containment Wslc. A policy for another kind of container is an error. Settings you do not name keep their value, and at least one must be named.',
+                'A WSL container is a Linux container made from an image. MXC does not download an image while the policy denies outbound network access by default, which a new policy does. Store the image beforehand with "wxc-exec --setup-wslc --image <name>", or give an image file with -ImageTarPath.'
+            Parameters = @{
+                Image = 'The image to make the container from, such as alpine:3.20. MXC uses alpine:latest when the policy names none. New-MxcPolicy -ForPowerShell sets an image that has pwsh.'
+                CpuCount = 'The number of processors the container gets, 1 or more.'
+                MemoryMB = 'The memory the container gets, in megabytes, 1 or more.'
+                PortMapping = 'TCP ports of this computer, on 127.0.0.1, and the ports in the container they lead to, as a hashtable: @{ 8080 = 80 } leads port 8080 here to port 80 there. The table replaces all earlier mappings, and an empty one removes them. The mappings count even though the policy denies other incoming connections.'
+                Gpu = 'Asks for the GPU in the container. Use -Gpu:$false to take that back.'
+                ImageTarPath = 'A tar file to load the image from. A relative path starts at the current location. The policy must not let the container write to it.'
+                StoragePath = 'The folder that holds the stored images, instead of mxc-wslc-sessions in the temporary folder. A relative path starts at the current location. The policy must not let the container write to it.'
+            }
+            Examples = @(
+                @{ Title = 'Choose an image and limits'; Code = '$web = New-MxcPolicy Web -Containment Wslc | Set-MxcWslcConfig -Image alpine:3.20 -CpuCount 2 -MemoryMB 512'; Remarks = 'The policy grants no files and no network yet. Add rules to it as to any other policy.' }
+                @{ Title = 'Reach a server in the container'; Code = 'New-MxcPolicy Web -Containment Wslc | Set-MxcWslcConfig -PortMapping @{ 8080 = 80 }'; Remarks = 'Port 8080 on 127.0.0.1 of this computer leads to TCP port 80 in the container.' }
+            )
+            Links = 'New-MxcPolicy', 'Test-MxcPolicy', 'Get-MxcBackend'
         }
         'Test-MxcPolicy' = @{
             Synopsis = 'Checks a policy and reports what a backend will not enforce.'

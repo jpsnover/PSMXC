@@ -187,7 +187,8 @@ public sealed class GetMxcBackendCommand : MxcPolicyCmdlet
         foreach (var backend in Backends.All)
         {
             bool? available = Backends.PlatformOf(backend) != platform ? false
-                : executor is null ? null : Present(backend, probe);
+                : executor is null ? null
+                : backend == Backends.Wslc ? WslcRules.Available() : Present(backend, probe);
             // Unprobed, only the backend 'Process' means is worth listing.
             if (!All && !(available ?? backend == preferred)) continue;
             WriteObject(Describe(backend, available, backend == preferred, probe));
@@ -223,7 +224,8 @@ public sealed class GetMxcBackendCommand : MxcPolicyCmdlet
             Backends.Lxc => (true, true, false, false, false, false, "Network and UI behaviour not verified."),
             Backends.IsolationSession => (false, false, false, false, false, false,
                 "No file rules, network restrictions or UI policy. This module cannot start commands or sessions in it, because a launch needs a granted working directory. Non-interactive."),
-            _ => (true, false, false, false, false, false, "WSL container; TCP port mappings only. Availability is not probed."),
+            _ => (true, false, true, false, false, false,
+                "Linux container; granted folders appear under /mnt/<drive>. Network rules are TCP over IPv4, through a proxy unless everything is allowed; connections in only through port mappings. No UI policy, and no deny inside a grant."),
         };
         return new MxcBackendInfo
         {

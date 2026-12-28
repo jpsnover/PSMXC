@@ -2,7 +2,7 @@
 @{
     Policy  = 'New-MxcPolicy', 'Add-MxcFileRule', 'Add-MxcNetworkRule', 'Set-MxcUiRule', 'Set-MxcEnvironmentRule',
               'Test-MxcPolicy', 'Merge-MxcPolicy', 'Export-MxcPolicy', 'Import-MxcPolicy', 'Register-MxcPolicy',
-              'Get-MxcPolicy', 'Unregister-MxcPolicy', 'Update-MxcPolicy', 'Get-MxcBackend'
+              'Get-MxcPolicy', 'Unregister-MxcPolicy', 'Update-MxcPolicy', 'Get-MxcBackend', 'Set-MxcWslcConfig'
     Runtime = 'New-MxcSession', 'Get-MxcContainer', 'Stop-MxcContainer', 'Set-MxcWarmPool', 'Measure-MxcStartup'
     Proxy   = 'Import-Module', 'Import-MxcModule', 'Install-PSResource', 'New-MxcProxyModule', 'Get-MxcProxyCache', 'Clear-MxcProxyCache'
     Fusion  = 'Invoke-MxcPipeline', 'Trace-MxcFusion'

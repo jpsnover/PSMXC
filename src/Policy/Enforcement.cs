@@ -3,8 +3,8 @@ using System.Text.Json;
 namespace Microsoft.PowerShell.Mxc;
 
 /// <summary>
-/// What each backend will not enforce. The Windows process container and Bubblewrap rows were checked against real
-/// MXC 1.3.0; the others come from MXC's backend documentation and are reported conservatively.
+/// What each backend will not enforce. The Windows process container, Bubblewrap and WSL container rows were checked
+/// against real MXC 1.3.0; the others come from MXC's backend documentation and are reported conservatively.
 /// </summary>
 internal static class Enforcement
 {
@@ -63,9 +63,8 @@ internal static class Enforcement
                 break;
 
             case Backends.Wslc:
-                if (hasRules) Gap("network.egress", "WSL containers offer TCP port mappings only; CIDR rules are not verified");
-                if (policy.IngressDefaultAllow) Gap("network.ingress.default", "WSL containers offer TCP port mappings only");
-                if (policy.HostLoopbackAllow) Gap("network.ingress.hostLoopback", "WSL containers offer TCP port mappings only");
+                foreach (var (field, reason) in WslcRules.Refusals(target, local)) Gap(field, reason);
+                if (policy.IngressDefaultAllow) Gap("network.ingress.default", "a WSL container accepts connections only through port mappings");
                 UiGaps(policy, Gap, "WSL containers do not enforce the UI policy");
                 break;
         }
@@ -202,6 +201,11 @@ internal static class Enforcement
             foreach (var grant in policy.ReadOnlyPaths.Concat(policy.ReadWritePaths))
                 if (!Path.Exists(grant))
                     warnings.Add($"'{grant}' does not exist: Bubblewrap refuses to start a container with a grant on a missing path.");
+
+        if (OperatingSystem.IsWindows() && backend == Backends.Wslc)
+            foreach (var grant in policy.ReadOnlyPaths.Concat(policy.ReadWritePaths))
+                if (!grant.StartsWith(@"\\", StringComparison.Ordinal) && !Path.Exists(grant))
+                    warnings.Add($"'{grant}' does not exist: a WSL container makes a folder of that name on this machine.");
 
         warnings.AddRange(HostFolders.RenameWarnings(policy, rules));
         // The same view of the rules as the launch takes.

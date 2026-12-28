@@ -1,6 +1,8 @@
+using System.Collections;
 using System.Management.Automation;
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json.Nodes;
 
 namespace Microsoft.PowerShell.Mxc;
 
@@ -26,6 +28,16 @@ public sealed class NewMxcPolicyCommand : MxcPolicyCmdlet
         var containment = Containment.ToLowerInvariant();
         if (containment == "isolationsession") containment = "isolation_session";
         var policy = new MxcPolicy { Name = Name, Containment = containment };
+        var wslc = containment == Backends.Wslc;
+
+        // A WSL container is a Linux one with no way to this machine's windows, and MXC takes no ui section for it. So
+        // the policy asks for no restriction, and none is claimed; one asked for later is an enforcement gap.
+        if (wslc)
+        {
+            policy.UiDisable = false;
+            policy.Clipboard = MxcClipboard.All;
+            policy.UiInjection = true;
+        }
 
         if (ForPowerShell || ForModule is { Length: > 0 })
         {
@@ -38,7 +50,10 @@ public sealed class NewMxcPolicyCommand : MxcPolicyCmdlet
             if (Directory.Exists(server)) AddDistinct(policy.ReadOnlyPaths, CheckedPath(server, server, "filesystem.readonlyPaths", policy));
         }
 
-        if (ForPowerShell)
+        // A Linux container cannot run this machine's pwsh, so it takes an image that has one.
+        if (ForPowerShell && wslc)
+            policy.ExtensionJson["wslc"] = new JsonObject { ["image"] = "mcr.microsoft.com/powershell" }.ToJsonString();
+        else if (ForPowerShell)
         {
             var pwsh = Guard(() => MxcServices.Get<IMxcLauncher>().ResolveContainedPwsh(), policy);
             var real = PathRules.Problem(pwsh, out var full) is null ? PathRules.Physical(full) : null;
@@ -54,6 +69,94 @@ public sealed class NewMxcPolicyCommand : MxcPolicyCmdlet
                 AddDistinct(policy.ReadOnlyPaths, CheckedPath(path, path, "filesystem.readonlyPaths", policy));
         }
         WriteObject(policy);
+    }
+}
+
+/// <summary>Sets the image and limits of a WSL container: the wslc section of a policy.</summary>
+[Cmdlet(VerbsCommon.Set, "MxcWslcConfig")]
+[OutputType(typeof(MxcPolicy))]
+public sealed class SetMxcWslcConfigCommand : MxcPolicyCmdlet
+{
+    [Parameter(Mandatory = true, ValueFromPipeline = true)]
+    public MxcPolicy Policy { get; set; } = null!;
+
+    [Parameter]
+    [ValidateNotNullOrEmpty]
+    public string? Image { get; set; }
+
+    [Parameter]
+    [ValidateRange(1, int.MaxValue)]
+    public int CpuCount { get; set; }
+
+    [Parameter]
+    [ValidateRange(1, int.MaxValue)]
+    public int MemoryMB { get; set; }
+
+    /// <summary>TCP ports of this machine, on 127.0.0.1, and the ports in the container they reach: @{ 8080 = 80 }.</summary>
+    [Parameter]
+    public IDictionary? PortMapping { get; set; }
+
+    [Parameter]
+    public SwitchParameter Gpu { get; set; }
+
+    [Parameter]
+    [ValidateNotNullOrEmpty]
+    public string? ImageTarPath { get; set; }
+
+    [Parameter]
+    [ValidateNotNullOrEmpty]
+    public string? StoragePath { get; set; }
+
+    protected override void ProcessRecord()
+    {
+        var given = MyInvocation.BoundParameters;
+        if (!given.Keys.Any(k => k is nameof(Image) or nameof(CpuCount) or nameof(MemoryMB) or nameof(PortMapping)
+                or nameof(Gpu) or nameof(ImageTarPath) or nameof(StoragePath)))
+            Fail("MxcNoRule", "Give -Image, -CpuCount, -MemoryMB, -PortMapping, -Gpu, -ImageTarPath or -StoragePath.", target: Policy);
+        if (!Policy.Containment.Equals(Backends.Wslc, StringComparison.OrdinalIgnoreCase))
+            Fail("MxcInvalidPolicy", $"applies only to a wslc policy, and this one is for '{Policy.Containment}'", "wslc", Policy);
+
+        var policy = Policy.Clone();
+        var section = policy.ExtensionJson.TryGetValue("wslc", out var json)
+            ? Guard(() => JsonNode.Parse(json) as JsonObject, Policy) : null;
+        section ??= new JsonObject();
+
+        if (Image is not null) section["image"] = Image;
+        if (given.ContainsKey(nameof(CpuCount))) section["cpuCount"] = CpuCount;
+        if (given.ContainsKey(nameof(MemoryMB))) section["memoryMb"] = MemoryMB;
+        if (given.ContainsKey(nameof(Gpu))) section["gpu"] = Gpu.IsPresent;
+        if (ImageTarPath is not null) section["imageTarPath"] = PolicyPath(ImageTarPath, "wslc.imageTarPath", policy);
+        if (StoragePath is not null) section["storagePath"] = PolicyPath(StoragePath, "wslc.storagePath", policy);
+        if (given.ContainsKey(nameof(PortMapping)))
+        {
+            // All of them at once: an empty table takes the mappings out.
+            var mappings = Mappings(policy);
+            if (mappings.Count > 0) section["portMappings"] = mappings;
+            else section.Remove("portMappings");
+        }
+
+        policy.ExtensionJson["wslc"] = section.ToJsonString();
+        WriteObject(policy);
+    }
+
+    private JsonArray Mappings(MxcPolicy policy)
+    {
+        var mappings = new JsonArray();
+        var taken = new HashSet<int>();
+        foreach (DictionaryEntry entry in PortMapping ?? new Hashtable())
+        {
+            var windows = Port(entry.Key, policy);
+            if (!taken.Add(windows)) Fail("MxcInvalidPolicy", $"port {windows} of this machine is given twice", "wslc.portMappings", policy);
+            mappings.Add((JsonNode)new JsonObject { ["windowsPort"] = windows, ["containerPort"] = Port(entry.Value, policy) });
+        }
+        return mappings;
+    }
+
+    private int Port(object? value, MxcPolicy policy)
+    {
+        if (!LanguagePrimitives.TryConvertTo(value, out int port) || port is < 1 or > 65535)
+            Fail("MxcInvalidPolicy", $"'{value}' is not a port from 1 to 65535", "wslc.portMappings", policy);
+        return port;
     }
 }
 
