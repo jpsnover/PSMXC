@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Management.Automation;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -36,6 +37,8 @@ public sealed class MxcPolicyModuleInitializer : IModuleAssemblyInitializer
         MxcHostFolders.Register("the WSL session image store", () => OperatingSystem.IsWindows() ? WslcRules.SessionStores : null);
         // What later microVMs are started from. What the host runs for one is beside the module, which is protected.
         MxcHostFolders.Register("the microVM template store", () => OperatingSystem.IsWindows() ? MicroVmRules.Store : null);
+        // A runtime the user keeps elsewhere holds programs the host runs, so no container may write it either.
+        MxcHostFolders.Register("the microVM runtime (ACI_EDGE_SANDBOXES_AGENT_ARTIFACTS_DIR)", () => OperatingSystem.IsWindows() ? MicroVmRules.RuntimeOverride : null);
         MxcHostFolders.Register("the per-user policy store",() => PolicyStore.Root(MxcPolicyScope.CurrentUser));
         MxcHostFolders.Register("the per-machine policy store", () => PolicyStore.Root(MxcPolicyScope.AllUsers));
     }
@@ -181,6 +184,9 @@ internal sealed class MxcPolicyService : IMxcPolicyService
             throw NotTaken(wslField, wsl.Reason);
         if (backend == Backends.MicroVm && MicroVmRules.Refusals(policy, local: true).FirstOrDefault() is { Field: { } vmField } vm)
             throw NotTaken(vmField, vm.Reason);
+        if (backend == Backends.MicroVm && process is not null && OperatingSystem.IsWindows()
+            && RuntimeInformation.OSArchitecture == Architecture.X64 && MicroVmRules.Missing(policy) is { } missing)
+            throw new MxcException("MxcBackendUnavailable", missing, "containment", policy);
         if (process is not null) ValidateProcess(policy, process, backend);
         LaunchRules.RefuseWritableLinks(policy);
         // What is changed here depends on this machine's files, so it is not part of the policy or its hash.

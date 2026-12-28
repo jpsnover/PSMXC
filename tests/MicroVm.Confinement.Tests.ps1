@@ -26,6 +26,16 @@ Describe 'A microVM with one folder to write and one to read (Windows x64 with a
         Remove-Item $root -Recurse -Force
     }
 
+    It 'names the missing folder and what to do when the microVM runtime is not there' {
+        $saved = $env:ACI_EDGE_SANDBOXES_AGENT_ARTIFACTS_DIR
+        $env:ACI_EDGE_SANDBOXES_AGENT_ARTIFACTS_DIR = $gone = Join-Path $root no-runtime
+        try {
+            $e = { Invoke-MxcNative -MxcPolicy $policy uname } | Should -Throw -ErrorId 'MxcBackendUnavailable,*' -PassThru
+            $e.Exception.Message | Should -BeLike "No microVM was started*(containment)*'$gone' does not exist. Remove the environment variable*-Containment Process."
+            $e.TargetObject.Containment | Should -Be microvm
+        }
+        finally { $env:ACI_EDGE_SANDBOXES_AGENT_ARTIFACTS_DIR = $saved }
+    }
     It 'is a Linux guest that starts in the granted folder' {
         Invoke-Shell 'uname -s; pwd' | Should -BeLike "Linux`n/mnt/*/Work"
     }

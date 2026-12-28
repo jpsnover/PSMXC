@@ -21,8 +21,38 @@ internal static partial class MicroVmRules
     /// <summary>Programs the host runs for a microVM. The build puts them beside the module on Windows x64.</summary>
     public static string Runtime => Path.Combine(Path.GetDirectoryName(typeof(MicroVmRules).Assembly.Location) ?? "", "aci-edge-sandboxes");
 
+    /// <summary>Where the SDK looks instead of beside the module, when the user set it.</summary>
+    public static string? RuntimeOverride =>
+        Environment.GetEnvironmentVariable("ACI_EDGE_SANDBOXES_AGENT_ARTIFACTS_DIR") is { Length: > 0 } folder ? folder : null;
+
     public static bool Available() => OperatingSystem.IsWindows() && RuntimeInformation.OSArchitecture == Architecture.X64
-        && Directory.Exists(Runtime) && HypervisorPresent();
+        && Directory.Exists(RuntimeOverride ?? Runtime) && HypervisorPresent();
+
+    /// <summary>
+    /// Why this Windows x64 machine cannot start a microVM, or null. Said here, because the SDK's own error names the
+    /// folder of PowerShell, where the runtime does not belong.
+    /// </summary>
+    public static string? Missing(MxcPolicy policy)
+    {
+        var folder = RuntimeOverride ?? Runtime;
+        string problem, step;
+        if (!Directory.Exists(folder))
+        {
+            problem = $"the microVM runtime folder '{folder}' does not exist";
+            step = RuntimeOverride is null
+                ? "Copy the aci-edge-sandboxes folder there; a build of the module from source (./build.ps1) has it under out/stage"
+                : "Remove the environment variable ACI_EDGE_SANDBOXES_AGENT_ARTIFACTS_DIR, or set it to an aci-edge-sandboxes folder";
+        }
+        else if (!HypervisorPresent())
+        {
+            problem = "this computer has no hypervisor for programs to use";
+            step = "Run Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform in an elevated PowerShell and restart";
+        }
+        else return null;
+
+        return $"No microVM was started for policy '{policy}' (containment): {problem}. {step}. " +
+            "Or choose another containment, for example New-MxcPolicy -Containment Process.";
+    }
 
     private static bool HypervisorPresent()
     {
