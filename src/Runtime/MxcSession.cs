@@ -22,6 +22,8 @@ internal sealed class MxcSession : IMxcSession
     /// <summary>A stop asks first. After this it interrupts what is running, and after the second it ends the container.</summary>
     internal static TimeSpan StopGrace { get; set; } = TimeSpan.FromMilliseconds(500);
     internal static TimeSpan StopLimit { get; set; } = TimeSpan.FromSeconds(5);
+    /// <summary>How long a call to a session that just broke waits to hear why.</summary>
+    internal static TimeSpan EndLimit { get; set; } = TimeSpan.FromSeconds(10);
 
     private static readonly StringComparer s_paths = OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
 
@@ -222,8 +224,15 @@ internal sealed class MxcSession : IMxcSession
     private void ThrowIfOver()
     {
         if (State == MxcSessionState.Closed) throw new MxcException("MxcSessionClosed", $"The command was not run: the MXC session '{Name}' is closed. {ContainerFault.Renew}", null, Policy);
-        if (State == MxcSessionState.Broken)
-            throw new MxcException("MxcSessionBroken", $"The command was not run: the MXC session '{Name}' has ended. {ContainerFault.Renew} Why it ended: {_failure?.Message}", _failure?.Field, Policy, _failure);
+        if (State != MxcSessionState.Broken) return;
+        lock (Gate)
+        {
+            // Break says why only when the container is gone, because its exit code is part of the answer.
+            var deadline = Environment.TickCount64 + (long)EndLimit.TotalMilliseconds;
+            while (_failure is null && deadline - Environment.TickCount64 is > 0 and var left) Monitor.Wait(Gate, (int)left);
+            throw new MxcException("MxcSessionBroken", $"The command was not run: the MXC session '{Name}' has ended. {ContainerFault.Renew} Why it ended: " +
+                (_failure?.Message ?? "that is not known yet, because its container is still being ended. Get-MxcContainer shows whether it is still there."), _failure?.Field, Policy, _failure);
+        }
     }
 
     private void PipelineEnded(System.Management.Automation.PowerShell pipeline, Exception? reason)
