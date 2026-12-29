@@ -59,7 +59,8 @@ finally { $mutex.ReleaseMutex(); $mutex.Dispose() }
 $manifest = @{
     Path                 = "$stage/psmxc.psd1"
     GUID                 = '5a2f7a0e-6f0f-4b52-9b1c-3f1d1c0e7a51'
-    ModuleVersion        = '0.1.0'
+    ModuleVersion        = '0.1.1'
+    ReleaseNotes         = 'Fixes a host-identity environment leak in isolation_session and an empty MxcSessionBroken reason. Removes links a microVM or WSL container leaves that lead out of its folder. A microVM launch without its runtime (not included in this package) is refused with next steps.'
     Author               = 'PSMCX'
     Copyright            = 'Copyright (c) Jeffrey Snover. Licensed under the MIT License.'
     Description          = 'Microsoft Execution Containers (MXC) as first-class PowerShell objects.'

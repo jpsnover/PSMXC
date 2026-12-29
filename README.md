@@ -18,10 +18,11 @@ Invoke-MxcCommand -MxcPolicy $policy { "Hello from $PID" }
 The script block runs in a separate `pwsh` inside a container. It can write to `work`, it has no network, and it
 reaches only the files the policy grants plus what the operating system lets every container read.
 
-> **Status:** an early implementation (version 0.1.0) of the
+> **Status:** an early implementation (version 0.1.1) of the
 > [specification](spec/PowerShell%20and%20Microsoft%20Execution%20Containers%20%28MXC%29%20specification.md), built on
-> MXC 1.3.0. It is not published to the PowerShell Gallery; build it from source. It needs no change to the PowerShell
-> engine.
+> MXC 1.3.0. It needs no change to the PowerShell engine. It is on the PowerShell Gallery as `psmxc`
+> (`Install-PSResource psmxc`; with `Install-Module`, add `-AllowClobber`). The Gallery package has no microVM runtime;
+> for microVM containment, build from source.
 
 ## Contents
 
